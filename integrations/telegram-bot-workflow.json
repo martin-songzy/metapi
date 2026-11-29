@@ -27,7 +27,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// === 配置 ===\nconst ALLOWED_USERS = [493325033];\nconst METAPI = 'https://metapi-krj9.onrender.com';\n\n// 所有 Telegram 调用都走原生 Telegram 节点，token 存在 n8n 凭据库里\n// （MM_OClaw_bot），这里不再需要拼 URL，也不该出现任何 token。\nconst out = (obj) => [{ json: obj }];\n\n// 站点按钮的文字形如 \"✅ seekai (8)\" / \"▫️ 咕咕嘎嘎公益站 (13)\"\n//\n// ▫️ 是两个码位：U+25AB + 变体选择符 U+FE0F。只吃掉 U+25AB 的话，残留的\n// U+FE0F 会粘在站点名前面（渲染上看不出来，但拼进 /probe 参数和复制出来的\n// 命令里都是脏字符）。\nconst PREFIX = /^(?:\\u2705|\\u25AB)\\uFE0F?\\s*/;\n\n/**\n * 从回传的键盘还原站点列表。\n *\n * 这是整个设计的关键：**键盘本身就是选中状态**。Telegram 在 callback_query\n * 里把原消息的 reply_markup 一并回传，所以点一下就能知道当前选了什么，\n * 不需要任何服务端存储。\n *\n * 为什么不用 $getWorkflowStaticData：n8n 的静态数据是「执行开始读一次快照、\n * 执行结束整对象 UPDATE 写回」，没有锁也没有字段级合并。快速连点几个站点时\n * 多个执行并发，后结束的会把先结束的整个覆盖掉（lost update），而且 n8n 重启\n * 就清空。键盘即状态则各画各的，不存在覆盖。\n *\n * 按钮文字是截断过的（每行 3 个，省屏幕高度），完整站点名在 callback_data 里。\n */\nfunction parseSites(kb) {\n  const sites = [];\n  for (const row of kb) {\n    for (const b of row || []) {\n      const raw = String(b.callback_data || '');\n      if (!raw.startsWith('t:')) continue;\n      const on = String(b.text || '').startsWith('\\u2705');\n      // 格式 t:<id>[:<完整名>]，名字里可能有冒号，所以只切前两段\n      const first = raw.indexOf(':');\n      const second = raw.indexOf(':', first + 1);\n      const id = Number(second === -1 ? raw.slice(2) : raw.slice(2, second));\n      if (!Number.isInteger(id) || id <= 0) continue;\n      const fullName = second === -1 ? '' : raw.slice(second + 1);\n      const label = String(b.text || '').replace(PREFIX, '');\n      sites.push({\n        siteId: id,\n        // 优先用 callback_data 里的全名；老键盘没有的话退回按钮文字\n        siteName: fullName || label,\n        label,\n        on,\n      });\n    }\n  }\n  return sites;\n}\n\nconst ev = $input.first().json;\nconst cb = ev.callback_query;\n\n// ==================== 分支 A：按钮点击 ====================\nif (cb) {\n  const chatId = cb.message?.chat?.id;\n  const userId = Number(cb.from?.id || 0);\n  const messageId = cb.message?.message_id;\n  const data = String(cb.data || '');\n  const kb = cb.message?.reply_markup?.inline_keyboard;\n\n  if (!ALLOWED_USERS.includes(userId)) {\n    return out({ action: 'answer', callbackQueryId: cb.id, text: '❌ 未授权', chatId });\n  }\n\n  // 刷新：强制重拉站点列表。勾选从键盘带过去，按 id 保留。\n  if (data === 'refresh') {\n    return out({\n      action: 'fetch',\n      force: true,\n      callbackQueryId: cb.id,\n      chatId,\n      messageId,\n      sites: Array.isArray(kb) ? parseSites(kb) : [],\n    });\n  }\n\n  if (data === 'noop') {\n    return out({ action: 'answer', callbackQueryId: cb.id, text: '↑ 点站点名来勾选', chatId });\n  }\n\n  // 键盘没了就无从得知当前选了什么。Telegram 文档里 message 是 Optional，\n  // 实践中一直在，但不能假设。用 alert 而不是 toast：这条提示需要被读到。\n  if (!Array.isArray(kb)) {\n    return out({\n      action: 'answer',\n      callbackQueryId: cb.id,\n      chatId,\n      text: '⚠️ 会话已过期，请重新发送 /targets',\n      showAlert: true,\n    });\n  }\n\n  const sites = parseSites(kb);\n  if (!sites.length) {\n    return out({\n      action: 'answer',\n      callbackQueryId: cb.id,\n      chatId,\n      text: '⚠️ 这条消息里没有站点，请重新发送 /targets',\n      showAlert: true,\n    });\n  }\n\n  const picked = sites.filter((s) => s.on);\n\n  if (data === 'clr') {\n    sites.forEach((s) => { s.on = false; });\n    return out({ action: 'render', chatId, messageId, callbackQueryId: cb.id, sites, ackText: '🧹 已清空' });\n  }\n\n  if (data === 'run') {\n    if (!picked.length) {\n      return out({ action: 'answer', callbackQueryId: cb.id, text: '⚠️ 先点几个站点', chatId });\n    }\n    return out({ action: 'probe', chatId, siteIds: picked.map((s) => s.siteId), callbackQueryId: cb.id });\n  }\n\n  if (data.startsWith('t:')) {\n    // callback_data 是 t:<id>[:<完整名>]。名字里可能有冒号，所以只切前两段——\n    // 不能整个 data.slice(2) 去 Number()，那会得到 NaN，每个站点都匹配不上。\n    const id = Number(data.slice(2).split(':')[0]);\n    const target = sites.find((s) => s.siteId === id);\n    if (!target) {\n      return out({ action: 'answer', callbackQueryId: cb.id, text: '无效站点', chatId });\n    }\n    target.on = !target.on;\n    const n = sites.filter((s) => s.on).length;\n    return out({\n      action: 'render',\n      chatId,\n      messageId,\n      callbackQueryId: cb.id,\n      sites,\n      toggledId: id,\n      ackText: (target.on ? '➕ ' : '➖ ') + target.siteName + ' · 已选 ' + n + ' 个',\n    });\n  }\n\n  return out({ action: 'answer', callbackQueryId: cb.id, text: '未知操作', chatId });\n}\n\n// ==================== 分支 B：文字命令 ====================\nconst msg = ev.message || {};\nconst chatId = msg.chat?.id;\nconst userId = Number(msg.from?.id || 0);\nconst text = (msg.text || '').trim();\nconst parts = text.split(/\\s+/);\nconst cmd = (parts[0] || '').replace(/^\\//, '').toLowerCase();\nconst args = parts.slice(1).join(' ');\n\n// action:'send' 由动作路由的 fallback 输出接走\nconst reply = (t) => out({ action: 'send', chatId, text: t });\n\nif (!ALLOWED_USERS.includes(userId)) {\n  return reply('❌ 未授权访问\\n\\n此机器人仅供管理员使用。\\n您的 User ID: ' + userId);\n}\n\nif (!cmd || cmd === 'help' || cmd === 'start') {\n  return reply('🤖 MetAPI 探测机器人\\n\\n/targets - 按钮勾选站点，直接探测\\n/probe all - 探测所有站点\\n/probe 180001,180002 - 探测指定站点\\n/status - 查看最近一次探测结果\\n/help - 显示帮助\\n\\n⚠️ 探测会消耗真实配额');\n}\n\n// /targets 走缓存（除非超过 10 分钟）：站点列表要实时探测所有站点，\n// 每次都快不了。要看最新的就点面板上的「🔄 刷新」。\nif (cmd === 'targets') {\n  return out({ action: 'fetch', chatId, sites: [], notice: '点站点名勾选，选好后点「🚀 直接探测」' });\n}\n\nif (cmd === 'probe') {\n  const raw = args.trim().toLowerCase();\n  const siteIds = raw === 'all' || raw === '' ? 'all' : raw.split(/[^0-9]+/).filter(Boolean).map(Number).filter((n) => Number.isInteger(n) && n > 0);\n  if (Array.isArray(siteIds) && siteIds.length === 0) {\n    return reply('❌ 站点ID格式不对\\n\\n用法: /probe all 或 /probe 180001,180002');\n  }\n  return out({ action: 'probe', chatId, siteIds });\n}\n\nif (cmd === 'status') {\n  // 不带参数 = 查最近一次；带参数 = 查指定任务\n  const url = args.trim() ? METAPI + '/api/remote-probe/status/' + encodeURIComponent(args.trim()) : METAPI + '/api/remote-probe/status';\n  return out({ action: 'api', chatId, method: 'GET', url });\n}\n\nreturn reply('❓ 未知命令: /' + cmd + '\\n\\n发送 /help 查看可用命令');"
+        "jsCode": "// === 配置 ===\nconst ALLOWED_USERS = [493325033];\nconst METAPI = 'https://metapi-krj9.onrender.com';\n\n// 所有 Telegram 调用都走原生 Telegram 节点，token 存在 n8n 凭据库里\n// （MM_OClaw_bot），这里不再需要拼 URL，也不该出现任何 token。\nconst out = (obj) => [{ json: obj }];\n\n// 站点按钮的文字形如 \"✅ seekai (8)\" / \"▫️ 咕咕嘎嘎公益站 (13)\"\n//\n// ▫️ 是两个码位：U+25AB + 变体选择符 U+FE0F。只吃掉 U+25AB 的话，残留的\n// U+FE0F 会粘在站点名前面（渲染上看不出来，但拼进 /probe 参数和复制出来的\n// 命令里都是脏字符）。\nconst PREFIX = /^(?:\\u2705|\\u25AB)\\uFE0F?\\s*/;\n\n/**\n * 从回传的键盘还原站点列表。\n *\n * 这是整个设计的关键：**键盘本身就是选中状态**。Telegram 在 callback_query\n * 里把原消息的 reply_markup 一并回传，所以点一下就能知道当前选了什么，\n * 不需要任何服务端存储。\n *\n * 为什么不用 $getWorkflowStaticData：n8n 的静态数据是「执行开始读一次快照、\n * 执行结束整对象 UPDATE 写回」，没有锁也没有字段级合并。快速连点几个站点时\n * 多个执行并发，后结束的会把先结束的整个覆盖掉（lost update），而且 n8n 重启\n * 就清空。键盘即状态则各画各的，不存在覆盖。\n *\n * 按钮文字是截断过的（每行 3 个，省屏幕高度），完整站点名在 callback_data 里。\n */\nfunction parseSites(kb) {\n  const sites = [];\n  for (const row of kb) {\n    for (const b of row || []) {\n      const raw = String(b.callback_data || '');\n      if (!raw.startsWith('t:')) continue;\n      const on = String(b.text || '').startsWith('\\u2705');\n      // 格式 t:<id>[:<完整名>]，名字里可能有冒号，所以只切前两段\n      const first = raw.indexOf(':');\n      const second = raw.indexOf(':', first + 1);\n      const id = Number(second === -1 ? raw.slice(2) : raw.slice(2, second));\n      if (!Number.isInteger(id) || id <= 0) continue;\n      const fullName = second === -1 ? '' : raw.slice(second + 1);\n      const label = String(b.text || '').replace(PREFIX, '');\n      sites.push({\n        siteId: id,\n        // 优先用 callback_data 里的全名；老键盘没有的话退回按钮文字\n        siteName: fullName || label,\n        label,\n        on,\n      });\n    }\n  }\n  return sites;\n}\n\nconst ev = $input.first().json;\nconst cb = ev.callback_query;\n\n// ==================== 分支 A：按钮点击 ====================\nif (cb) {\n  const chatId = cb.message?.chat?.id;\n  const userId = Number(cb.from?.id || 0);\n  const messageId = cb.message?.message_id;\n  const data = String(cb.data || '');\n  const kb = cb.message?.reply_markup?.inline_keyboard;\n\n  if (!ALLOWED_USERS.includes(userId)) {\n    return out({ action: 'answer', callbackQueryId: cb.id, text: '❌ 未授权', chatId });\n  }\n\n  // 刷新：强制重拉站点列表。勾选从键盘带过去，按 id 保留。\n  if (data === 'refresh') {\n    return out({\n      action: 'fetch',\n      force: true,\n      callbackQueryId: cb.id,\n      chatId,\n      messageId,\n      sites: Array.isArray(kb) ? parseSites(kb) : [],\n    });\n  }\n\n  if (data === 'noop') {\n    return out({ action: 'answer', callbackQueryId: cb.id, text: '↑ 点站点名来勾选', chatId });\n  }\n\n  // 键盘没了就无从得知当前选了什么。Telegram 文档里 message 是 Optional，\n  // 实践中一直在，但不能假设。用 alert 而不是 toast：这条提示需要被读到。\n  if (!Array.isArray(kb)) {\n    return out({\n      action: 'answer',\n      callbackQueryId: cb.id,\n      chatId,\n      text: '⚠️ 会话已过期，请重新发送 /targets',\n      showAlert: true,\n    });\n  }\n\n  const sites = parseSites(kb);\n  if (!sites.length) {\n    return out({\n      action: 'answer',\n      callbackQueryId: cb.id,\n      chatId,\n      text: '⚠️ 这条消息里没有站点，请重新发送 /targets',\n      showAlert: true,\n    });\n  }\n\n  const picked = sites.filter((s) => s.on);\n\n  if (data === 'clr') {\n    sites.forEach((s) => { s.on = false; });\n    return out({ action: 'render', chatId, messageId, callbackQueryId: cb.id, sites, ackText: '🧹 已清空' });\n  }\n\n  if (data === 'all') {\n    sites.forEach((s) => { s.on = true; });\n    return out({\n      action: 'render',\n      chatId,\n      messageId,\n      callbackQueryId: cb.id,\n      sites,\n      ackText: '✅ 已全选 ' + sites.length + ' 个',\n    });\n  }\n\n  if (data === 'run') {\n    if (!picked.length) {\n      return out({ action: 'answer', callbackQueryId: cb.id, text: '⚠️ 先点几个站点', chatId });\n    }\n    return out({ action: 'probe', chatId, siteIds: picked.map((s) => s.siteId), callbackQueryId: cb.id });\n  }\n\n  if (data.startsWith('t:')) {\n    // callback_data 是 t:<id>[:<完整名>]。名字里可能有冒号，所以只切前两段——\n    // 不能整个 data.slice(2) 去 Number()，那会得到 NaN，每个站点都匹配不上。\n    const id = Number(data.slice(2).split(':')[0]);\n    const target = sites.find((s) => s.siteId === id);\n    if (!target) {\n      return out({ action: 'answer', callbackQueryId: cb.id, text: '无效站点', chatId });\n    }\n    target.on = !target.on;\n    const n = sites.filter((s) => s.on).length;\n    return out({\n      action: 'render',\n      chatId,\n      messageId,\n      callbackQueryId: cb.id,\n      sites,\n      toggledId: id,\n      ackText: (target.on ? '➕ ' : '➖ ') + target.siteName + ' · 已选 ' + n + ' 个',\n    });\n  }\n\n  return out({ action: 'answer', callbackQueryId: cb.id, text: '未知操作', chatId });\n}\n\n// ==================== 分支 B：文字命令 ====================\nconst msg = ev.message || {};\nconst chatId = msg.chat?.id;\nconst userId = Number(msg.from?.id || 0);\nconst text = (msg.text || '').trim();\nconst parts = text.split(/\\s+/);\nconst cmd = (parts[0] || '').replace(/^\\//, '').toLowerCase();\nconst args = parts.slice(1).join(' ');\n\n// action:'send' 由动作路由的 fallback 输出接走\nconst reply = (t) => out({ action: 'send', chatId, text: t });\n\nif (!ALLOWED_USERS.includes(userId)) {\n  return reply('❌ 未授权访问\\n\\n此机器人仅供管理员使用。\\n您的 User ID: ' + userId);\n}\n\nif (!cmd || cmd === 'help' || cmd === 'start') {\n  return reply('🤖 MetAPI 探测机器人\\n\\n/targets - 按钮勾选站点，直接探测\\n/probe all - 探测所有站点\\n/probe 180001,180002 - 探测指定站点\\n/reprobe - 重跑上一次的站点范围\\n/status - 查看最近一次探测结果\\n/help - 显示帮助\\n\\n⚠️ 探测会消耗真实配额');\n}\n\n// /targets 走缓存（除非超过 10 分钟）：站点列表要实时探测所有站点，\n// 每次都快不了。要看最新的就点面板上的「🔄 刷新」。\nif (cmd === 'targets') {\n  return out({ action: 'fetch', chatId, sites: [], notice: '点站点名勾选，选好后点「🚀 直接探测」' });\n}\n\n// /reprobe —— 重跑上一次真正发起过的站点范围。\n// 范围记在静态数据里（写入点在「记录探测范围」节点），只记最后一次，\n// 不记历史。这是「上次点了什么」的便利记忆，不是业务事实来源：\n// 并发执行理论上可能把它覆盖掉（n8n 静态数据是整对象写回），\n// 最坏结果只是提示「还没有记录，请用 /targets 选一次」。\nif (cmd === 'reprobe') {\n  const store = $getWorkflowStaticData('global');\n  const last = store.lastProbe ? store.lastProbe[String(chatId)] : null;\n  const scope = last ? last.siteIds : null;\n  const usable = scope === 'all' || (Array.isArray(scope) && scope.length > 0);\n  if (!usable) {\n    return reply('❓ 还没有记录过探测范围\\n\\n先用 /targets 勾选站点跑一次，之后 /reprobe 就能一键重跑。');\n  }\n  return out({ action: 'probe', chatId, siteIds: scope, reprobe: true });\n}\n\nif (cmd === 'probe') {\n  const raw = args.trim().toLowerCase();\n  const siteIds = raw === 'all' || raw === '' ? 'all' : raw.split(/[^0-9]+/).filter(Boolean).map(Number).filter((n) => Number.isInteger(n) && n > 0);\n  if (Array.isArray(siteIds) && siteIds.length === 0) {\n    return reply('❌ 站点ID格式不对\\n\\n用法: /probe all 或 /probe 180001,180002');\n  }\n  return out({ action: 'probe', chatId, siteIds });\n}\n\nif (cmd === 'status') {\n  // 不带参数 = 查最近一次；带参数 = 查指定任务\n  const url = args.trim() ? METAPI + '/api/remote-probe/status/' + encodeURIComponent(args.trim()) : METAPI + '/api/remote-probe/status';\n  return out({ action: 'api', chatId, method: 'GET', url });\n}\n\nreturn reply('❓ 未知命令: /' + cmd + '\\n\\n发送 /help 查看可用命令');"
       },
       "id": "preprocess",
       "name": "预处理",
@@ -267,7 +267,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// 画站点面板。\n//\n// 为什么是「写死槽位 + 运行时填空」：Telegram 节点的 inlineKeyboard 是\n// fixedCollection，行数和按钮数在编写期就固定，没法从运行时数组展开。\n// 但实测发现两条关键性质，合起来就能做出动态面板：\n//   1. 按钮的 text / callback_data 可以用表达式 —— 内容可以是动态的\n//   2. 空行（buttons: []）和空文字按钮会被 Telegram 自动丢掉\n// 所以：声明 10 行站点槽位（30 个）+ 1 行操作位，按实际站点数填充，\n// 用不到的槽位填空字符串，Telegram 会把它们连同整行一起丢掉。\n//\n// 三条上游都会把 ctx 原样带下来：动作路由(点击) / 要调接口吗(缓存命中)\n// / 缓存站点列表(刚拉完 API)，所以读直接上游即可，不要写死节点名。\nconst ctx = $input.first().json;\nconst chatId = ctx.chatId;\nconst messageId = ctx.messageId || null;\n\nconst apiSites = Array.isArray(ctx.apiSites) ? ctx.apiSites : null;\nlet sites;\nconst fetchFailed = ctx.fetchFailed || null;\n\nif (apiSites) {\n  // 刷新前已经勾上的，按 id 保留\n  const wasOn = new Set((ctx.sites || []).filter((s) => s.on).map((s) => s.siteId));\n  sites = apiSites.map((s) => ({ siteId: s.siteId, siteName: s.siteName, on: wasOn.has(s.siteId) }));\n} else {\n  sites = Array.isArray(ctx.sites) ? ctx.sites : [];\n}\n\n// 槽位布局：0-29 是站点（10 行 × 3 个），30-32 是操作按钮（第 11 行）。\n// 操作按钮固定在最后一行的位置，靠空槽位把前面的行补齐——这样站点数是\n// 4 这种非 3 的倍数时，操作按钮也不会跟站点挤在同一行。\nconst MAX_SITES = 30;\nconst PER_ROW = 3;\nconst MAX_LABEL = 7;\nconst truncate = (s) => (s.length > MAX_LABEL ? s.slice(0, MAX_LABEL - 1) + '…' : s);\n\nconst shown = sites.slice(0, MAX_SITES);\nconst hidden = sites.length - shown.length;\n\nconst slots = shown.map((s) => ({\n  // t:<id>:<完整名> —— 按钮文字截断了，完整名塞进 callback_data 供正文和提示用\n  text: (s.on ? '✅' : '▫️') + truncate(s.siteName),\n  data: 't:' + s.siteId + ':' + s.siteName,\n}));\nwhile (slots.length < MAX_SITES) slots.push({ text: '', data: 'noop' });\nslots.push({ text: '🚀 直接探测', data: 'run' });\nslots.push({ text: '🔄 刷新', data: 'refresh' });\nslots.push({ text: '🧹 清空', data: 'clr' });\n\nconst picked = sites.filter((s) => s.on);\n\nlet text = '';\nif (ctx.notice) text += ctx.notice + '\\n\\n';\nif (fetchFailed) text += '⚠️ 站点列表刷新失败（' + fetchFailed + '）\\n\\n';\nif (ctx.cached) text += '（缓存于 ' + timeOf(ctx.cachedAt) + '，点「🔄 刷新」重拉）\\n\\n';\ntext += '📋 共 ' + sites.length + ' 个站点';\nif (hidden > 0) text += '（面板只放得下前 ' + MAX_SITES + ' 个，还有 ' + hidden + ' 个未显示，可用 /probe <id> 直接指定）';\ntext += '\\n\\n';\ntext += picked.length\n  ? '已选 ' + picked.length + ' 个：' + picked.map((s) => s.siteName).join('、')\n  : '还没有勾选站点';\n\n// 输出扁平的 slot<N>text / slot<N>data 字段，供 Telegram 节点的按钮表达式读取。\n// n8n 的 fixedCollection 读不了数组，只能一个槽位一个字段。\nconst out = {\n  chatId,\n  messageId,\n  text,\n  queryId: ctx.callbackQueryId || '',\n  ackText: ctx.ackText || '已更新',\n};\nslots.forEach((s, i) => {\n  out['slot' + i + 'text'] = s.text;\n  out['slot' + i + 'data'] = s.data;\n});\n\nreturn [{ json: out }];\n\n// 缓存时间：当天只显示时分，跨天补上日期。缓存长期有效，一份列表可能放很久，\n// 只写「缓存于 09:31」会让人以为是今天早上。\n// n8n 容器时区可能是 UTC，但这里只是给个相对感，不值得引入时区处理。\nfunction timeOf(ms) {\n  if (!ms) return '未知时间';\n  const d = new Date(ms);\n  const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');\n  const today = new Date();\n  const sameDay = d.getFullYear() === today.getFullYear()\n    && d.getMonth() === today.getMonth()\n    && d.getDate() === today.getDate();\n  return sameDay ? hm : (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm;\n}"
+        "jsCode": "// 画站点面板。\n//\n// 为什么是「写死槽位 + 运行时填空」：Telegram 节点的 inlineKeyboard 是\n// fixedCollection，行数和按钮数在编写期就固定，没法从运行时数组展开。\n// 但实测发现两条关键性质，合起来就能做出动态面板：\n//   1. 按钮的 text / callback_data 可以用表达式 —— 内容可以是动态的\n//   2. 空行（buttons: []）和空文字按钮会被 Telegram 自动丢掉\n// 所以：声明 10 行站点槽位（30 个）+ 2 行操作位，按实际站点数填充，\n// 用不到的槽位填空字符串，Telegram 会把它们连同整行一起丢掉。\n//\n// 三条上游都会把 ctx 原样带下来：动作路由(点击) / 要调接口吗(缓存命中)\n// / 缓存站点列表(刚拉完 API)，所以读直接上游即可，不要写死节点名。\nconst ctx = $input.first().json;\nconst chatId = ctx.chatId;\nconst messageId = ctx.messageId || null;\n\nconst apiSites = Array.isArray(ctx.apiSites) ? ctx.apiSites : null;\nlet sites;\nconst fetchFailed = ctx.fetchFailed || null;\n\nif (apiSites) {\n  // 刷新前已经勾上的，按 id 保留\n  const wasOn = new Set((ctx.sites || []).filter((s) => s.on).map((s) => s.siteId));\n  sites = apiSites.map((s) => ({ siteId: s.siteId, siteName: s.siteName, on: wasOn.has(s.siteId) }));\n} else {\n  sites = Array.isArray(ctx.sites) ? ctx.sites : [];\n}\n\n// 槽位布局：0-29 是站点（10 行 × 3 个），30-33 是操作按钮（第 11、12 行，各 2 个）。\n// 操作按钮固定在最后一行的位置，靠空槽位把前面的行补齐——这样站点数是\n// 4 这种非 3 的倍数时，操作按钮也不会跟站点挤在同一行。\nconst MAX_SITES = 30;\nconst PER_ROW = 3;\nconst MAX_LABEL = 7;\nconst truncate = (s) => (s.length > MAX_LABEL ? s.slice(0, MAX_LABEL - 1) + '…' : s);\n\nconst shown = sites.slice(0, MAX_SITES);\nconst hidden = sites.length - shown.length;\n\nconst slots = shown.map((s) => ({\n  // t:<id>:<完整名> —— 按钮文字截断了，完整名塞进 callback_data 供正文和提示用\n  text: (s.on ? '✅' : '▫️') + truncate(s.siteName),\n  data: 't:' + s.siteId + ':' + s.siteName,\n}));\nwhile (slots.length < MAX_SITES) slots.push({ text: '', data: 'noop' });\n// 操作区两两一行：一行塞 4 个在手机上会被压成看不清的小字。\nslots.push({ text: '✅ 全选', data: 'all' });\nslots.push({ text: '🧹 清空', data: 'clr' });\nslots.push({ text: '🔄 刷新', data: 'refresh' });\nslots.push({ text: '🚀 直接探测', data: 'run' });\n\nconst picked = sites.filter((s) => s.on);\n\nlet text = '';\nif (ctx.notice) text += ctx.notice + '\\n\\n';\nif (fetchFailed) text += '⚠️ 站点列表刷新失败（' + fetchFailed + '）\\n\\n';\nif (ctx.cached) text += '（缓存于 ' + timeOf(ctx.cachedAt) + '，点「🔄 刷新」重拉）\\n\\n';\ntext += '📋 共 ' + sites.length + ' 个站点';\nif (hidden > 0) text += '（面板只放得下前 ' + MAX_SITES + ' 个，还有 ' + hidden + ' 个未显示，可用 /probe <id> 直接指定）';\ntext += '\\n\\n';\ntext += picked.length\n  ? '已选 ' + picked.length + ' 个：' + picked.map((s) => s.siteName).join('、')\n  : '还没有勾选站点';\n\n// 输出扁平的 slot<N>text / slot<N>data 字段，供 Telegram 节点的按钮表达式读取。\n// n8n 的 fixedCollection 读不了数组，只能一个槽位一个字段。\nconst out = {\n  chatId,\n  messageId,\n  text,\n  queryId: ctx.callbackQueryId || '',\n  ackText: ctx.ackText || '已更新',\n};\nslots.forEach((s, i) => {\n  out['slot' + i + 'text'] = s.text;\n  out['slot' + i + 'data'] = s.data;\n});\n\nreturn [{ json: out }];\n\n// 缓存时间：当天只显示时分，跨天补上日期。缓存长期有效，一份列表可能放很久，\n// 只写「缓存于 09:31」会让人以为是今天早上。\n// n8n 容器时区可能是 UTC，但这里只是给个相对感，不值得引入时区处理。\nfunction timeOf(ms) {\n  if (!ms) return '未知时间';\n  const d = new Date(ms);\n  const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');\n  const today = new Date();\n  const sameDay = d.getFullYear() === today.getFullYear()\n    && d.getMonth() === today.getMonth()\n    && d.getDate() === today.getDate();\n  return sameDay ? hm : (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm;\n}"
       },
       "id": "build-keyboard",
       "name": "准备面板",
@@ -763,11 +763,23 @@
                     "additionalFields": {
                       "callback_data": "={{ $json.slot31data }}"
                     }
-                  },
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
                   {
                     "text": "={{ $json.slot32text }}",
                     "additionalFields": {
                       "callback_data": "={{ $json.slot32data }}"
+                    }
+                  },
+                  {
+                    "text": "={{ $json.slot33text }}",
+                    "additionalFields": {
+                      "callback_data": "={{ $json.slot33data }}"
                     }
                   }
                 ]
@@ -1054,11 +1066,23 @@
                     "additionalFields": {
                       "callback_data": "={{ $json.slot31data }}"
                     }
-                  },
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
                   {
                     "text": "={{ $json.slot32text }}",
                     "additionalFields": {
                       "callback_data": "={{ $json.slot32data }}"
+                    }
+                  },
+                  {
+                    "text": "={{ $json.slot33text }}",
+                    "additionalFields": {
+                      "callback_data": "={{ $json.slot33data }}"
                     }
                   }
                 ]
@@ -1192,7 +1216,117 @@
           "id": "huDHcNDuJpoSxnO1",
           "name": "MM_OClaw_bot"
         }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 抢在「发起探测」之前把这次点击回应掉。\n//\n// 为什么必须抢在前面：/api/remote-probe/run 在真正入队之前必定先跑一次\n// 全站模型发现（remoteProbeService 里的 previewActiveModelProbe），18 个\n// 站点实测 41 秒才返回。Telegram 的 callback_query 在 30-40 秒后过期，\n// 等结果回来再 answerCallbackQuery 会 400 \"query is too old\"，按钮一直转圈，\n// 而且旧版本里这个报错会中断整条执行，连「探测已启动」都发不出去。\n//\n// 这个节点只做两件事：把 探测前置检查 的 ctx 原样往下传，并补上提前应答\n// 需要的字段。queryId 为空表示这是文字命令 /probe，只发进度提示、不应答。\nconst ctx = $('探测前置检查').first().json;\nconst queryId = ctx.callbackQueryId || '';\n\nreturn [{ json: {\n  ...ctx,\n  queryId,\n  ackText: '⏳ 正在统计探测范围…',\n  progressText: '⏳ 正在统计探测范围，站点较多时约需 30-60 秒，结果会单独发一条消息。'\n    + (ctx.reprobe ? '\\n\\n♻️ 本次是 /reprobe，复用上一次的 ' + (Array.isArray(ctx.siteIds) ? ctx.siteIds.length : '全部') + ' 个站点。' : ''),\n} }];\n"
+      },
+      "id": "early-ack-prepare",
+      "name": "提前应答",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "has-q",
+              "leftValue": "={{ $json.queryId }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "early-ack-gate",
+      "name": "要提前应答吗",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        784,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "queryId": "={{ $json.queryId }}",
+        "additionalFields": {
+          "text": "={{ $json.ackText || '已收到' }}"
+        }
+      },
+      "id": "early-ack-answer",
+      "name": "提前应答按钮",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1008,
+        528
+      ],
+      "onError": "continueRegularOutput",
+      "webhookId": "a1f4c0d2-5b7e-4d3a-9c11-7e2b6f0d8a91",
+      "credentials": {
+        "telegramApi": {
+          "id": "huDHcNDuJpoSxnO1",
+          "name": "MM_OClaw_bot"
+        }
       }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('提前应答').first().json.chatId }}",
+        "text": "={{ $('提前应答').first().json.progressText }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "probe-progress-hint",
+      "name": "进度提示",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1232,
+        592
+      ],
+      "webhookId": "b7c9e4f1-2d83-4a56-8e0f-3a5c7b9d1e24",
+      "credentials": {
+        "telegramApi": {
+          "id": "huDHcNDuJpoSxnO1",
+          "name": "MM_OClaw_bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 记住这次真正发起过的站点范围，供 /reprobe 一键重跑。\n//\n// 放在「发起探测」之后：此时已经是真的提交了（而不是因为已有任务在跑被劝退），\n// 记下来的才是「上一次探测」。输出原样透传给下游「格式化结果」，\n// 后者靠 $('发起探测') 按名字取响应，不看这里的 $json。\n//\n// 静态数据是整对象写回的，和站点缓存（缓存判断 / 缓存站点列表）共用一份。\n// 并发执行理论上可以互相覆盖，但代价只是「记不牢」：/reprobe 会提示还没有记录，\n// 站点缓存则会重拉一次。这个便利记忆不值得为它引入服务端存储。\nconst ctx = $('预处理').first().json;\nconst store = $getWorkflowStaticData('global');\nif (!store.lastProbe) store.lastProbe = {};\nconst scope = Array.isArray(ctx.siteIds) && ctx.siteIds.length ? ctx.siteIds : 'all';\nstore.lastProbe[String(ctx.chatId)] = { siteIds: scope, at: Date.now() };\nreturn [{ json: $input.first().json }];\n"
+      },
+      "id": "record-probe-scope",
+      "name": "记录探测范围",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        128
+      ]
     }
   ],
   "connections": {
@@ -1341,7 +1475,7 @@
       "main": [
         [
           {
-            "node": "查询是否在跑",
+            "node": "提前应答",
             "type": "main",
             "index": 0
           }
@@ -1392,7 +1526,7 @@
       "main": [
         [
           {
-            "node": "格式化结果",
+            "node": "记录探测范围",
             "type": "main",
             "index": 0
           }
@@ -1415,11 +1549,6 @@
         [
           {
             "node": "发送结果",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "要应答吗",
             "type": "main",
             "index": 0
           }
@@ -1465,6 +1594,68 @@
         [
           {
             "node": "应答按钮",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "提前应答": {
+      "main": [
+        [
+          {
+            "node": "要提前应答吗",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "要提前应答吗": {
+      "main": [
+        [
+          {
+            "node": "提前应答按钮",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "进度提示",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "提前应答按钮": {
+      "main": [
+        [
+          {
+            "node": "进度提示",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "进度提示": {
+      "main": [
+        [
+          {
+            "node": "查询是否在跑",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "记录探测范围": {
+      "main": [
+        [
+          {
+            "node": "格式化结果",
             "type": "main",
             "index": 0
           }

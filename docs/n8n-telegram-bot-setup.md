@@ -61,6 +61,7 @@ $body = @{
   commands = @(
     @{ command = 'targets'; description = '选择要探测的站点' },
     @{ command = 'probe';   description = '探测站点，用法: /probe all 或 /probe 站点ID' },
+    @{ command = 'reprobe'; description = '重跑上一次的站点范围' },
     @{ command = 'status';  description = '查看最近一次探测结果' },
     @{ command = 'help';    description = '显示帮助信息' }
   )
@@ -78,6 +79,7 @@ Invoke-RestMethod -Uri "https://api.telegram.org/bot$token/setMyCommands" `
 | `/targets` | 打开站点多选面板 |
 | `/probe all` | 探测所有站点 |
 | `/probe 180001,180002` | 探测指定站点 |
+| `/reprobe` | 重跑上一次的站点范围 |
 | `/status` | 最近一次结果 |
 | `/status <taskId>` | 指定任务 |
 | `/help` | 帮助 |
@@ -86,7 +88,7 @@ Invoke-RestMethod -Uri "https://api.telegram.org/bot$token/setMyCommands" `
 
 ### `/targets` —— 站点多选面板
 
-发一条消息，里面是内联键盘：每行 3 个站点按钮，底部一行操作按钮。
+发一条消息，里面是内联键盘：每行 3 个站点按钮，底部两行操作按钮。
 
 ```
 📋 共 21 个站点
@@ -96,13 +98,16 @@ Invoke-RestMethod -Uri "https://api.telegram.org/bot$token/setMyCommands" `
 [▫️KAPI[国…] [▫️魔方公益站] [▫️42api[国…]
 [▫️nhh站   ] [▫️烁公益   ] [▫️君の公益 ]
 ...
-[🚀 直接探测] [🔄 刷新] [🧹 清空]
+[✅ 全选] [🧹 清空]
+[🔄 刷新] [🚀 直接探测]
 ```
 
 - 点站点名切换选中，`✅` / `▫️` 表示状态
+- 点「✅ 全选」把面板上的站点全部勾上（再点一次也是全选，取消单点站点或点「🧹 清空」）
 - 点「🚀 直接探测」探测选中的站点
 - 点「🔄 刷新」重拉站点列表
 - 点「🧹 清空」全部取消
+- 操作按钮两两一行——一行塞 4 个在手机上会被压成看不清的小字
 - **每次点击只回一个瞬时提示**（如 `➕ seekai · 已选 2 个`），不重绘键盘——重绘要等一次 `editMessageText` 往返，点起来很卡
 
 **站点列表是长期缓存的**，面板顶部标着缓存时间。站点集合变动很慢，按时间过期只会让你白等一次冷启动，所以只有点「🔄 刷新」才重拉。
@@ -113,6 +118,16 @@ Invoke-RestMethod -Uri "https://api.telegram.org/bot$token/setMyCommands" `
 
 `/probe` 和 `/status` 的结果**按站点名 → 模型名排序**，不按响应速度——同一个站点的模型聚在一起才好读。
 
+### `/reprobe` —— 重跑上一次
+
+复用上一次**真正发起过**的站点范围，不用重新勾选。范围在 `发起探测` 成功后由 `记录探测范围` 节点写进 n8n 静态数据（只记最后一次，按 chat 分开）。
+
+- 上次是面板勾选的 15 个 → `/reprobe` 就是同样这 15 个
+- 上次是 `/probe all` → `/reprobe` 也是全量
+- 从没跑过 → 提示先用 `/targets` 跑一次
+
+静态数据是整对象写回、和站点缓存共用一份，所以并发执行理论上可能把它覆盖。这是有意的取舍：最坏结果只是 `/reprobe` 说「还没有记录」，而为此引入服务端存储并不值。**真正的业务事实（跑了哪些站点）以服务端任务记录为准**，这里只是「上次点了什么」的便利记忆。
+
 ## 工作流架构
 
 ```
@@ -120,17 +135,23 @@ Telegram Trigger（message + callback_query）
     ↓
 预处理（鉴权 / 解析命令 / 从回传键盘还原选中状态）
     ↓
-动作路由（Switch，按 action 分 7 路）
-    ├─ fetch  → 缓存判断 ─┬─ 命中 → 渲染键盘
-    │                     └─ 未命中 → 要调接口吗 → 获取站点列表 → 缓存站点列表 → 渲染键盘
-    ├─ render → 渲染键盘（零 IO，状态来自键盘本身）
-    ├─ probe  → 探测前置检查 → 查询是否在跑 → 决定是否探测 → 是否发起探测 ─┬─ 是 → 发起探测 ┐
-    │                                                                    └─ 否 ──────────┤
-    ├─ api    → 查询任务状态 ─────────────────────────────────────────────────────────────┤
-    │                                                                                    ↓
-    │                                                          格式化结果 → 发送富消息 → 准备兜底文本 → 发送兜底文本
-    ├─ answer → 准备按钮回应 → 调用Telegram（answerCallbackQuery）
-    └─ send   → 准备文本回复 → 调用Telegram（sendMessage）
+动作路由（Switch，按 action 分路）
+    ├─ fetch  → 缓存判断 ─┬─ 命中 ──────────────────────────┐
+    │                     └─ 未命中 → 要调接口吗 → 获取站点列表 → 缓存站点列表 ─┤
+    ├─ render → 准备面板 ←─────────────────────────────────────┘
+    │              ├─ 面板路由 ─┬─ 编辑面板（editMessageText）
+    │              │           └─ 发送面板（sendMessage）
+    │              └─ 要应答吗 → 应答按钮（answerCallbackQuery）
+    ├─ probe  → 探测前置检查 → 提前应答 → 要提前应答吗 ─┬─ 有回调 → 提前应答按钮 ┐
+    │                                                  └─ 无回调（文字命令）────┤
+    │                          进度提示（sendMessage）←──────────────────────────┘
+    │                              ↓
+    │                          查询是否在跑 → 决定是否探测 → 是否发起探测 ─┬─ 是 → 发起探测 → 记录探测范围 ┐
+    │                                                                   └─ 否 ──────────────────────┤
+    │                                                                                              ↓
+    ├─ api    → 查询任务状态 ─────────────────────────────────────────────────────────────────→ 格式化结果 → 发送结果
+    ├─ answer → 准备按钮回应 → 应答按钮
+    └─ send   → 准备文本回复 → 发送文本
 ```
 
 ## 三个关键设计决定
@@ -149,21 +170,42 @@ Telegram Trigger（message + callback_query）
 
 代价：按钮文字要截断（每行 3 个才放得下），完整站点名塞进 `callback_data`（`t:<id>:<完整名>`），正文和提示里用全名。
 
-### 2. 不用 n8n 的 Telegram 节点，直接调 Bot API
+### 2. 应答必须抢在发起探测之前
+
+点「🚀 直接探测」后，`POST /api/remote-probe/run` 在返回前**必定先跑一次全站模型发现**（`previewActiveModelProbe`），18 个站点实测 **41 秒**才返回。
+
+而 Telegram 的 `callback_query` 在 30–40 秒后就过期。旧流程是等结果回来再 `answerCallbackQuery`，于是每次都拿到 `400 Bad Request: query is too old`。更糟的是那个节点没有设 `onError`，n8n 默认**出错即停止整条执行**，而它又排在「发送结果」之前（执行顺序 v1 下同一输出的多个下游是后连的先跑），结果「🚀 探测已启动」这条消息从来没发出去过——探测其实已经启动了。
+
+现在的做法：`提前应答` 节点在探测分支入口就把 `queryId` 准备好，`要提前应答吗` 判空后立刻应答（按钮转圈消失），并发一条「⏳ 正在统计探测范围…」。文字命令 `/probe`、`/reprobe` 没有回调，跳过应答只发提示。
+
+另外两处保险：
+- `应答按钮` / `提前应答按钮` 都设了 `onError: continueRegularOutput`，应答失败不再打断后续节点。
+- `格式化结果` 不再连「要应答吗」——探活分支早就应答过了，迟到的应答只会每次都刷一条 400。
+
+#### 关于那 40 秒：已知、可接受、先不改
+
+时间花在服务端：`POST /api/remote-probe/run` 返回前必定先跑一次全站模型发现（`previewActiveModelProbe`），`waitForCompletion: false` 只让探测本身在后台跑，管不了这个前置预览。
+
+实测「先秒回提示、再出结果」的体验可以接受，所以**未改服务端**。若以后觉得不可接受，治本方向是让 `/run` 跳过或复用缓存的 preview 目标数，把等待压到毫秒级——那属于后端行为变更，要同步改其测试。
+
+### 3. 不用 n8n 的 Telegram 节点发动态键盘
 
 n8n 的 Telegram 节点发不出**动态**内联键盘。
 
 它的 `inlineKeyboard` 是 `fixedCollection` 参数，路由层按 `node.parameters` 的**原始路径**逐层回读子字段（`getParameterValueByPath`）。一旦任何一层是表达式，那条路径在原始参数里就不存在，**整块键盘被静默丢掉**——不报错，就是没有键盘。实测整对象表达式、嵌套表达式都发不出。
 
-所以工作流里所有 Telegram 调用都走 HTTP Request 节点，把 `{url, body}` 当 item 往下传。`预处理` 负责拼 `tgBase`（`https://api.telegram.org/bot<token>`），后面的节点只补 `/sendMessage` 之类的后缀。
+所以动态键盘的按钮走 HTTP Request 节点，把 `{url, body}` 当 item 往下传。`预处理` 负责拼 `tgBase`（`https://api.telegram.org/bot<token>`），后面的节点只补 `/sendMessage` 之类的后缀。
+（注：`编辑面板` / `发送面板` 当前用的是 n8n Telegram 节点的固定槽位方案——每行按钮的 `text` / `callback_data` 是表达式，行结构本身写死，见下方「槽位」说明。）
 
-### 3. HTTP Request 节点的输出会**替换**输入
+### 4. HTTP Request 节点的输出会**替换**输入
 
 这个坑很隐蔽：`发送富消息` 跑完，`$json` 就变成了 Telegram 的响应（`{ok, result}`），**原来的字段全没了**。
 
 最初写成「发富消息 → IF `$json.kind === 'rich'` → 兜底」，结果 `kind` 早就没了，判断恒为假，**兜底每次都触发**——用户看到的就是「一条 HTML 表格 + 一条代码格式」，两条内容相似的消息。
 
 现在判断挪到了 HTTP **之前**：`准备兜底文本` 读自己的 `$input.first()`（也就是 `格式化结果` 的原始输出），再通过 `$('发送富消息')` 去看那次调用的结果，失败才发兜底。
+
+同样的坑在 Telegram 节点上也踩了一次：`进度提示` 的上游是 `提前应答按钮`（成功的应答返回 `{ok, result}`），直接写 `$json.progressText` 取到 `undefined` → Telegram 报 `400 message text is empty` → 整条探测链路当场中断，表现为「看到 ⏳ 提示后就没动静了」。现在统一写 `$('提前应答').first().json.xxx`，并给这个节点设了 `onError` —— 一句提示发不出去，不该阻断真正的探测。
 
 ### 附带的一条：Code 节点不能联网
 
@@ -179,6 +221,9 @@ n8n 的 Code 节点沙箱里 `fetch`、`$http`、`require('http')` 全都不可�
 | `/targets` 说「没有可用的站点」 | MetAPI 挂了或鉴权失败。面板会带出失败原因，点「🔄 刷新」重试 |
 | 点站点没反应 | 消息太老，Telegram 不再回传键盘——重发 `/targets` |
 | 探测超时 | 缩小范围；或确认 `发起探测` 节点的 timeout 够大（当前 300s） |
+| 点了「直接探测」没反应 | 先收到「⏳ 正在统计探测范围」才对；若连这条也没有，看 n8n 执行记录里 `提前应答` 是否报错 |
+| 执行记录刷 `query is too old` | 迟到的 `answerCallbackQuery`。已改成提前应答，若又出现，检查 `提前应答` 是否被绕过 |
+| `/reprobe` 说没有记录 | n8n 重启或静态数据被并发覆盖。重跑一次 `/targets` 或 `/probe` 就会重新记上 |
 
 看日志：n8n 的 **Executions** 页面有每次执行的完整节点输入输出。
 
@@ -195,7 +240,9 @@ node integrations/telegram-bot-workflow.render.test.mjs
 node integrations/deploy-telegram-bot-workflow.mjs
 ```
 
-模拟测试直接 `new Function('$input', '$', '$getWorkflowStaticData', ...)` 跑 `jsCode`，覆盖：点击切换、全名还原、名字含冒号、旧键盘向后兼容、缓存命中/未命中/强制刷新、按钮布局与截断、缓存时间显示、兜底触发条件、渲染路径。
+模拟测试直接 `new Function('$input', '$', '$getWorkflowStaticData', ...)` 跑 `jsCode`，覆盖：点击切换、全选/清空、全名还原、名字含冒号、旧键盘向后兼容、缓存命中/未命中/强制刷新、按钮布局与截断、缓存时间显示、提前应答与连线顺序、`/reprobe` 的范围记录与回放。
+
+> ⚠️ `simulate.mjs` 尾部还残留一段读 `渲染键盘` / `准备兜底文本` 的旧用例，那两个节点早已被 `准备面板` / `发送结果` 取代，所以脚本会以 `Cannot read properties of undefined` 报错退出。真正的断言全在那之前，看到 `❌` 才算失败；清尾巴是另一件事，别误以为本次改动打破了它。
 
 > ⚠️ 在 n8n 编辑器里打开工作流并保存，会用编辑器里的版本覆盖线上版本。改之前先确认编辑器里没有未保存的改动。
 
@@ -203,5 +250,5 @@ node integrations/deploy-telegram-bot-workflow.mjs
 
 1. 所有 `/api/remote-probe/*` 都要 `Authorization: Bearer <AUTH_TOKEN>`
 2. **探测花的是真实配额**，别乱点
-3. `发起探测` 节点用 `waitForCompletion: false`，立刻拿 taskId 就返回；进度靠 `/status` 查
+3. `发起探测` 节点用 `waitForCompletion: false`，探测本身在后台跑；但服务端在入队前仍要跑一次全站预览，所以从点击到拿回 taskId 仍有几十秒（见上文「关于那 40 秒」）
 4. 探测前会先查 `/active`：已有探测在跑就拒绝新的。不同范围的扫描是可以并存的，连点两下就是两份钱，所以这道闸门必须留
