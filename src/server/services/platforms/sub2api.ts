@@ -725,7 +725,14 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
           return await this.checkinThroughRedeemEndpoint(baseUrl, accessToken);
         } catch (fallbackError) {
           if (fallbackError instanceof Error && /^HTTP (?:404|405|501):/.test(fallbackError.message)) {
-            return this.checkinThroughUserEndpoint(baseUrl, accessToken);
+            try {
+              return await this.checkinThroughCustomEndpoint(baseUrl, accessToken);
+            } catch (customError) {
+              if (customError instanceof Error && /^HTTP (?:404|405|501):/.test(customError.message)) {
+                return this.checkinThroughUserEndpoint(baseUrl, accessToken);
+              }
+              throw customError;
+            }
           }
           throw fallbackError;
         }
@@ -753,6 +760,63 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     if (streak) messageParts.push(`streak ${streak}`);
 
     const result: CheckinResult = { success: true, message: messageParts.join(', ') };
+    if (rewardText) result.reward = rewardText;
+    return result;
+  }
+
+  private async checkinThroughCustomEndpoint(baseUrl: string, accessToken: string): Promise<CheckinResult> {
+    const endpoint = '/api/checkin';
+    const statusEndpoint = '/api/checkin/status';
+    const root = normalizeBaseUrl(baseUrl);
+    const headers = this.buildAuthHeader(accessToken);
+    const fetchStatus = async () => {
+      const res = await this.fetchJson<any>(`${root}${statusEndpoint}`, { headers });
+      const data = this.parseSub2ApiEnvelope<any>(res, statusEndpoint);
+      if (typeof data?.can_checkin !== 'boolean') {
+        throw new Error(`Invalid check-in status from ${statusEndpoint}`);
+      }
+      return data;
+    };
+
+    const status = await fetchStatus();
+    if (!status.can_checkin) {
+      return { success: true, message: 'already checked in today' };
+    }
+
+    let response: unknown;
+    try {
+      response = await this.fetchJson<any>(`${root}${endpoint}`, {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json',
+        },
+        body: '{}',
+      });
+    } catch (error) {
+      const match = error instanceof Error ? /^HTTP 409:\s*([\s\S]+)$/.exec(error.message) : null;
+      if (match) {
+        try {
+          const body = JSON.parse(match[1]);
+          if (body?.code === 409) {
+            return { success: true, message: 'already checked in today' };
+          }
+        } catch {}
+      }
+      throw error;
+    }
+
+    const receipt = this.parseSub2ApiEnvelope<any>(response, endpoint);
+    const verified = await fetchStatus();
+    if (verified.can_checkin) {
+      throw new Error(`Check-in was not confirmed by ${endpoint}`);
+    }
+    const reward = this.parseNonNegativeNumber(receipt?.amount);
+    const rewardText = reward !== undefined && reward > 0 ? String(reward) : undefined;
+    const result: CheckinResult = {
+      success: true,
+      message: rewardText ? `check-in success, reward ${rewardText}` : 'check-in success',
+    };
     if (rewardText) result.reward = rewardText;
     return result;
   }

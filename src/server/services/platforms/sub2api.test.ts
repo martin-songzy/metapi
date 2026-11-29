@@ -885,6 +885,77 @@ describe('Sub2ApiAdapter', () => {
     await expect(adapter.checkin(baseUrl, 'expired-jwt')).rejects.toThrow();
   });
 
+  describe('custom daily check-in compatibility', () => {
+    it('checks status, claims, and verifies through the custom API endpoints', async () => {
+      let canCheckin = true;
+      const requests: string[] = [];
+      await startServer((req, res) => {
+        requests.push(`${req.method} ${req.url}`);
+        if (req.url === '/api/v1/check-in'
+          || req.url === '/api/v1/redeem/checkin'
+          || req.url === '/api/v1/user/checkin') {
+          res.writeHead(404).end('not found');
+          return;
+        }
+        if (req.url === '/api/checkin/status' && req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ code: 0, data: { can_checkin: canCheckin, balance: 100 } }));
+          return;
+        }
+        if (req.url === '/api/checkin' && req.method === 'POST') {
+          canCheckin = false;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ code: 0, data: { amount: 50 } }));
+          return;
+        }
+        res.writeHead(404).end('not found');
+      });
+
+      const result = await adapter.checkin(baseUrl, 'jwt-token');
+
+      expect(requests).toEqual([
+        'POST /api/v1/check-in',
+        'GET /api/v1/redeem/checkin',
+        'GET /api/checkin/status',
+        'POST /api/checkin',
+        'GET /api/checkin/status',
+      ]);
+      expect(result.success).toBe(true);
+      expect(result.reward).toBe('50');
+      expect(result.message).toContain('reward 50');
+    });
+
+    it('does not post or count a reward when custom endpoint says already checked in', async () => {
+      const requests: string[] = [];
+      await startServer((req, res) => {
+        requests.push(`${req.method} ${req.url}`);
+        if (req.url === '/api/v1/check-in'
+          || req.url === '/api/v1/redeem/checkin'
+          || req.url === '/api/v1/user/checkin') {
+          res.writeHead(404).end('not found');
+          return;
+        }
+        if (req.url === '/api/checkin/status') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ code: 0, data: { can_checkin: false, balance: 150 } }));
+          return;
+        }
+        res.writeHead(404).end('not found');
+      });
+
+      const result = await adapter.checkin(baseUrl, 'jwt-token');
+
+      expect(requests).toEqual([
+        'POST /api/v1/check-in',
+        'GET /api/v1/redeem/checkin',
+        'GET /api/checkin/status',
+      ]);
+      expect(result.success).toBe(true);
+      expect(result.message).toBe('already checked in today');
+      expect(result.reward).toBeUndefined();
+    });
+  });
+
   describe('redeem/checkin compatibility', () => {
     function sendData(res: ServerResponse, data: unknown) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1005,12 +1076,13 @@ describe('Sub2ApiAdapter', () => {
       expect(requests.map(({ method, url }) => `${method} ${url}`)).toEqual([
         'POST /api/v1/check-in',
         'GET /api/v1/redeem/checkin',
+        'GET /api/checkin/status',
         'GET /api/v1/user/checkin',
         'POST /api/v1/user/checkin',
         'GET /api/v1/user/checkin',
       ]);
       expect(requests.every(({ auth }) => auth === 'Bearer jwt-token')).toBe(true);
-      expect(requests.slice(2).every(({ ui }) => ui === '1')).toBe(true);
+      expect(requests.slice(3).every(({ ui }) => ui === '1')).toBe(true);
       expect(body).toBe('{}');
       expect(result.success).toBe(true);
       expect(result.reward).toBe('300');
@@ -1024,7 +1096,7 @@ describe('Sub2ApiAdapter', () => {
 
       const result = await adapter.checkin(baseUrl, 'jwt-token');
 
-      expect(requests.map(({ method }) => method)).toEqual(['POST', 'GET', 'GET']);
+      expect(requests.map(({ method }) => method)).toEqual(['POST', 'GET', 'GET', 'GET']);
       expect(result.success).toBe(true);
       expect(result.message).toBe('already checked in today');
       expect(result.reward).toBeUndefined();
@@ -1037,7 +1109,7 @@ describe('Sub2ApiAdapter', () => {
 
       const result = await adapter.checkin(baseUrl, 'jwt-token');
 
-      expect(requests.map(({ method }) => method)).toEqual(['POST', 'GET', 'GET']);
+      expect(requests.map(({ method }) => method)).toEqual(['POST', 'GET', 'GET', 'GET']);
       expect(result.success).toBe(false);
       expect(result.message).toContain('not supported');
     });
@@ -1058,7 +1130,7 @@ describe('Sub2ApiAdapter', () => {
 
       const result = await adapter.checkin(baseUrl, 'jwt-token');
 
-      expect(requests.map(({ method }) => method)).toEqual(['POST', 'GET', 'GET', 'POST']);
+      expect(requests.map(({ method }) => method)).toEqual(['POST', 'GET', 'GET', 'GET', 'POST']);
       expect(result.success).toBe(true);
       expect(result.message).toBe('already checked in today');
       expect(result.reward).toBeUndefined();
@@ -1094,7 +1166,7 @@ describe('Sub2ApiAdapter', () => {
       });
 
       await expect(adapter.checkin(baseUrl, 'jwt-token')).rejects.toThrow('Invalid check-in status');
-      expect(requests).toHaveLength(3);
+      expect(requests).toHaveLength(4);
     });
 
     it('rejects a successful POST when the status still says unclaimed', async () => {
@@ -1105,7 +1177,7 @@ describe('Sub2ApiAdapter', () => {
       });
 
       await expect(adapter.checkin(baseUrl, 'jwt-token')).rejects.toThrow('Check-in was not confirmed');
-      expect(requests).toHaveLength(5);
+      expect(requests).toHaveLength(6);
     });
   });
 });
