@@ -1,4 +1,4 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, or } from 'drizzle-orm';
 import { config } from '../config.js';
 import { db, schema } from '../db/index.js';
 import { startBackgroundTask } from './backgroundTaskService.js';
@@ -148,7 +148,10 @@ async function loadActiveProbeAccountContext(accountId: number): Promise<ProbeAc
     .where(eq(schema.accounts.id, accountId))
     .get();
   if (!accountRow) return null;
-  if ((accountRow.accounts.status || 'active') !== 'active') return null;
+  if ((accountRow.accounts.status || 'active') !== 'active'
+    && accountRow.accounts.status !== 'expired') {
+    return null;
+  }
   if ((accountRow.sites.status || 'active') !== 'active') return null;
   if (accountRow.sites.modelProbeEnabled === false) return null;
   return {
@@ -262,7 +265,11 @@ export async function executeModelAvailabilityProbe(input: {
     ? [input.accountId]
     : (await db.select({ id: schema.accounts.id })
       .from(schema.accounts)
-      .where(eq(schema.accounts.status, 'active'))
+      .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
+      .where(or(
+        eq(schema.accounts.status, 'active'),
+        eq(schema.accounts.status, 'expired'),
+      ))
       .all()).map((row) => row.id);
 
   const results: ModelAvailabilityProbeAccountResult[] = [];

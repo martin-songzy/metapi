@@ -405,6 +405,74 @@ describe('modelAvailabilityProbeService', () => {
     expect(rebuildRoutesOnlyMock).toHaveBeenCalledTimes(1);
   });
 
+  it('probes expired accounts with their API keys despite invalid session and refresh tokens', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'expired-sub2api-site',
+      url: 'https://expired-sub2api.example.com',
+      platform: 'sub2api',
+      status: 'active',
+    }).returning().get();
+
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'expired-sub2api-user',
+      accessToken: 'invalid-session-token',
+      apiToken: 'sk-sub2api-api-key',
+      status: 'expired',
+      extraConfig: JSON.stringify({
+        credentialMode: 'session',
+        sub2apiAuth: { refreshToken: 'invalid-refresh-token' },
+      }),
+    }).returning().get();
+
+    await db.insert(schema.modelAvailability).values({
+      accountId: account.id,
+      modelName: 'gpt-sub2api',
+      available: false,
+      checkedAt: '2026-03-20T00:00:00.000Z',
+    }).run();
+
+    const otherSite = await db.insert(schema.sites).values({
+      name: 'expired-other-site',
+      url: 'https://expired-other.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+    const otherAccount = await db.insert(schema.accounts).values({
+      siteId: otherSite.id,
+      username: 'expired-other-user',
+      accessToken: 'invalid-other-session-token',
+      apiToken: 'sk-expired-other',
+      status: 'expired',
+      extraConfig: JSON.stringify({
+        credentialMode: 'session',
+        sub2apiAuth: { refreshToken: 'invalid-other-refresh-token' },
+      }),
+    }).returning().get();
+    await db.insert(schema.modelAvailability).values({
+      accountId: otherAccount.id,
+      modelName: 'gpt-other',
+      available: true,
+      checkedAt: '2026-03-20T00:00:00.000Z',
+    }).run();
+
+    const result = await executeModelAvailabilityProbe({ rebuildRoutes: false });
+
+    expect(result.summary).toMatchObject({ totalAccounts: 2, scanned: 2, supported: 2 });
+    expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(2);
+    expect(buildUpstreamEndpointRequestMock).toHaveBeenCalledWith(expect.objectContaining({
+      tokenValue: 'sk-sub2api-api-key',
+      sitePlatform: 'sub2api',
+    }));
+    expect(buildUpstreamEndpointRequestMock).toHaveBeenCalledWith(expect.objectContaining({
+      tokenValue: 'sk-expired-other',
+      sitePlatform: 'new-api',
+    }));
+    const latestAccount = await db.select().from(schema.accounts)
+      .where(eq(schema.accounts.id, account.id)).get();
+    expect(latestAccount?.status).toBe('expired');
+  });
+
   it('does not count inactive accounts in probe results', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'inactive-site',
