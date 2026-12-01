@@ -950,7 +950,16 @@ async function runActiveModelProbe(
     }));
   }
 
+  const probeStartedAt = Date.now();
   log(`共 ${outcomes.length} 个站点、${targets.length} 个 key×模型 待探测，站点间并发 ${probeConfig.siteConcurrency}、站点内并发 ${probeConfig.modelConcurrency}`);
+  console.info(JSON.stringify({
+    event: 'model_probe_start',
+    taskId,
+    siteCount: outcomes.length,
+    targetCount: targets.length,
+    siteConcurrency: probeConfig.siteConcurrency,
+    modelConcurrency: probeConfig.modelConcurrency,
+  }));
 
   // Rows for keys that were LISTED but never probed (Q21=B). Written before the
   // probe loop because they cost nothing — no request leaves the process — and they
@@ -1253,6 +1262,18 @@ async function runActiveModelProbe(
     + `站点并行峰值 ${peakSitesInFlight}；`
     + `禁用 ${sync.disabled} 个，路由${sync.routingSynced ? '已' : '未'}重建`,
   );
+
+  console.info(JSON.stringify({
+    event: 'model_probe_end',
+    taskId,
+    durationMs: Date.now() - probeStartedAt,
+    targetCount: targets.length,
+    probed: probeOutcomes.length,
+    peakSitesInFlight: peakSitesInFlight,
+    cancelled,
+    remaining,
+    ...counts,
+  }));
 
   return {
     siteCount: outcomes.length,

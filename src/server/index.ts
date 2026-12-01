@@ -31,6 +31,7 @@ import * as routeRefreshWorkflow from './services/routeRefreshWorkflow.js';
 import { startProxyFileRetentionService, stopProxyFileRetentionService } from './services/proxyFileRetentionService.js';
 import { setLegacyProxyLogRetentionFallbackEnabled, stopProxyLogRetentionService } from './services/proxyLogRetentionService.js';
 import { buildStartupSummaryLines } from './services/startupInfo.js';
+import { startMemoryDiagnostics } from './services/memoryDiagnostics.js';
 import { repairStoredCreatedAtValues } from './services/storedTimestampRepairService.js';
 import { migrateSiteApiKeysToAccounts } from './services/siteApiKeyMigrationService.js';
 import { ensureDefaultSitesSeeded } from './services/defaultSiteSeedService.js';
@@ -206,6 +207,7 @@ try {
 await ensureOauthProviderSitesExist();
 
 const app = Fastify(buildFastifyOptions(config));
+const stopMemoryDiagnostics = startMemoryDiagnostics(app.log);
 
 await app.register(cors);
 
@@ -301,6 +303,7 @@ app.addHook('onClose', async () => {
   stopUpdateCenterPolling();
   stopProxyFileRetentionService();
   stopProxyLogRetentionService();
+  stopMemoryDiagnostics();
   stopModelAvailabilityProbeScheduler();
   stopChannelRecoveryProbeScheduler();
   await stopUsageAggregationProjectorScheduler();
