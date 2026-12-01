@@ -392,10 +392,44 @@ export async function checkinAll(options?: { accountIds?: number[]; scheduleMode
 
   const promises = Array.from(grouped.entries()).map(async ([_, siteRows]) => {
     for (const row of siteRows) {
-      const r = await checkinAccount(row.accounts.id, {
-        skipEvent: true,
-        scheduleMode: options?.scheduleMode,
-      });
+      let r: any;
+      try {
+        r = await checkinAccount(row.accounts.id, {
+          skipEvent: true,
+          scheduleMode: options?.scheduleMode,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(JSON.stringify({
+          event: 'checkin_account_exception',
+          accountId: row.accounts.id,
+          username: row.accounts.username,
+          site: row.sites.name,
+          error: message,
+          errorStack: error instanceof Error ? error.stack : undefined,
+        }));
+        setAccountRuntimeHealth(row.accounts.id, {
+          state: 'unhealthy',
+          reason: message || '签到异常',
+          source: 'checkin',
+        });
+        try {
+          await db.insert(schema.checkinLogs).values({
+            accountId: row.accounts.id,
+            status: 'failed',
+            message,
+            reward: '',
+            createdAt: formatUtcSqlDateTime(new Date()),
+          }).run();
+        } catch (persistError) {
+          console.error(JSON.stringify({
+            event: 'checkin_account_exception_log_failed',
+            accountId: row.accounts.id,
+            error: persistError instanceof Error ? persistError.message : String(persistError),
+          }));
+        }
+        r = { success: false, status: 'failed', message };
+      }
       results.push({
         accountId: row.accounts.id,
         username: row.accounts.username,

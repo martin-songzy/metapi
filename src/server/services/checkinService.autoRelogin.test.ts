@@ -9,6 +9,7 @@ const notifyMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
 const refreshBalanceMock = vi.fn();
 const decryptPasswordMock = vi.fn();
+const setAccountRuntimeHealthMock = vi.fn();
 
 const selectAllMock = vi.fn();
 const insertValuesMock = vi.fn();
@@ -74,6 +75,10 @@ vi.mock('./balanceService.js', () => ({
   refreshBalance: (...args: unknown[]) => refreshBalanceMock(...args),
 }));
 
+vi.mock('./accountHealthService.js', () => ({
+  setAccountRuntimeHealth: (...args: unknown[]) => setAccountRuntimeHealthMock(...args),
+}));
+
 vi.mock('./accountCredentialService.js', () => ({
   decryptAccountPassword: (...args: unknown[]) => decryptPasswordMock(...args),
 }));
@@ -89,6 +94,42 @@ describe('checkinService auto relogin', () => {
     selectAllMock.mockReset();
     insertValuesMock.mockReset();
     updateSetMock.mockReset();
+    setAccountRuntimeHealthMock.mockReset();
+  });
+
+  it('continues the all-account check-in after an account throws and records that account failure', async () => {
+    const rows = [
+      {
+        accounts: { id: 31, username: 'first', accessToken: 'token-a', status: 'active', extraConfig: null },
+        sites: { id: 3, name: 'site-a', url: 'https://a.example', platform: 'new-api' },
+      },
+      {
+        accounts: { id: 32, username: 'second', accessToken: 'token-b', status: 'active', extraConfig: null },
+        sites: { id: 3, name: 'site-a', url: 'https://a.example', platform: 'new-api' },
+      },
+    ];
+    selectAllMock.mockReturnValue(rows);
+    adapterMock.checkin
+      .mockRejectedValueOnce(new Error('HTTP 500: {"code":"INTERNAL_ERROR","message":"Failed to load user"}'))
+      .mockResolvedValueOnce({ success: true, message: 'checked in' });
+    refreshBalanceMock.mockResolvedValue(null);
+
+    const { checkinAll } = await import('./checkinService.js');
+    const results = await checkinAll();
+
+    expect(results).toHaveLength(2);
+    expect(results[0]).toMatchObject({ accountId: 31, result: { success: false, status: 'failed' } });
+    expect(results[0].result.message).toContain('Failed to load user');
+    expect(results[1]).toMatchObject({ accountId: 32, result: { success: true, status: 'success' } });
+    expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({
+      accountId: 31,
+      status: 'failed',
+      message: expect.stringContaining('Failed to load user'),
+    }));
+    expect(setAccountRuntimeHealthMock).toHaveBeenCalledWith(31, expect.objectContaining({
+      state: 'unhealthy',
+      source: 'checkin',
+    }));
   });
 
   it('retries checkin once after auto relogin when access token is missing', async () => {
