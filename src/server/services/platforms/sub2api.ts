@@ -704,7 +704,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     }
   }
 
-  // --- Check-in: standard endpoint with a user/checkin compatibility fallback ---
+  // --- Check-in: standard endpoint with known compatibility fallbacks ---
   async checkin(baseUrl: string, accessToken: string): Promise<CheckinResult> {
     const endpoint = '/api/v1/check-in';
     // Sub2API stalls a POST that declares no body, so always send an explicit
@@ -721,20 +721,21 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       });
     } catch (error) {
       if (error instanceof Error && /^HTTP (?:404|405|501):/.test(error.message)) {
-        try {
-          return await this.checkinThroughRedeemEndpoint(baseUrl, accessToken);
-        } catch (fallbackError) {
-          if (fallbackError instanceof Error && /^HTTP (?:404|405|501):/.test(fallbackError.message)) {
-            try {
-              return await this.checkinThroughCustomEndpoint(baseUrl, accessToken);
-            } catch (customError) {
-              if (customError instanceof Error && /^HTTP (?:404|405|501):/.test(customError.message)) {
-                return this.checkinThroughUserEndpoint(baseUrl, accessToken);
-              }
-              throw customError;
+        const fallbacks = [
+          this.checkinThroughRedeemEndpoint,
+          this.checkinThroughCustomEndpoint,
+          this.checkinThroughUserEndpoint,
+          this.checkinThroughClaimEndpoint,
+        ];
+        for (const fallback of fallbacks) {
+          try {
+            return await fallback.call(this, baseUrl, accessToken);
+          } catch (fallbackError) {
+            if (!(fallbackError instanceof Error && /^HTTP (?:404|405|501):/.test(fallbackError.message))) {
+              throw fallbackError;
             }
+            error = fallbackError;
           }
-          throw fallbackError;
         }
       }
       throw error;
@@ -761,6 +762,65 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
 
     const result: CheckinResult = { success: true, message: messageParts.join(', ') };
     if (rewardText) result.reward = rewardText;
+    return result;
+  }
+
+  private async checkinThroughClaimEndpoint(baseUrl: string, accessToken: string): Promise<CheckinResult> {
+    const root = normalizeBaseUrl(baseUrl);
+    const statusEndpoint = '/claim/api/status';
+    const headers = this.buildAuthHeader(accessToken);
+    // This standalone claim service returns raw JSON, without a Sub2API envelope.
+    const fetchStatus = async () => {
+      const status = await this.fetchJson<any>(`${root}${statusEndpoint}`, { headers });
+      if (typeof status?.enabled !== 'boolean'
+        || typeof status.claimed_today !== 'boolean'
+        || this.parseNonNegativeNumber(status.available) === undefined) {
+        throw new Error(`Invalid check-in status from ${statusEndpoint}`);
+      }
+      return status;
+    };
+    const status = await fetchStatus();
+    if (!status.enabled) {
+      return { success: false, message: '每日领取已暂停' };
+    }
+    if (status.claimed_today) {
+      return { success: true, message: 'already checked in today' };
+    }
+    if (this.parseNonNegativeNumber(status.available)! < 0.01) {
+      return { success: true, message: '余额已满，无需领取' };
+    }
+
+    let receipt: any;
+    try {
+      // Daily allowance and referral rewards are separate upstream operations.
+      receipt = await this.fetchJson<any>(`${root}/claim/api/daily`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+    } catch (error) {
+      // A concurrent claim is only a success if the status confirms it.
+      if (error instanceof Error && /^HTTP 409:/.test(error.message)) {
+        const verified = await fetchStatus();
+        if (verified.claimed_today) {
+          return { success: true, message: 'already checked in today' };
+        }
+      }
+      throw error;
+    }
+    const reward = this.parseNonNegativeNumber(receipt?.amount);
+    if (reward === undefined) {
+      throw new Error('Invalid check-in receipt from /claim/api/daily');
+    }
+    const verified = await fetchStatus();
+    if (!verified.claimed_today) {
+      throw new Error('Check-in was not confirmed by /claim/api/status');
+    }
+    const result: CheckinResult = { success: true, message: 'check-in success' };
+    if (reward > 0) {
+      result.reward = String(reward);
+      result.message += `, reward ${result.reward}`;
+    }
     return result;
   }
 

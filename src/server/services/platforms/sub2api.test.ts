@@ -885,6 +885,140 @@ describe('Sub2ApiAdapter', () => {
     await expect(adapter.checkin(baseUrl, 'expired-jwt')).rejects.toThrow();
   });
 
+  describe('standalone daily claim compatibility', () => {
+    const priorRequests = [
+      'POST /api/v1/check-in',
+      'GET /api/v1/redeem/checkin',
+      'GET /api/checkin/status',
+      'GET /api/v1/user/checkin',
+    ];
+
+    async function startClaimServer(
+      handler: (req: IncomingMessage, res: ServerResponse) => void,
+      unavailableStatus = 404,
+    ) {
+      const requests: string[] = [];
+      await startServer((req, res) => {
+        requests.push(`${req.method} ${req.url}`);
+        if (req.url?.startsWith('/claim/api/')) {
+          expect(req.headers.authorization).toBe('Bearer jwt-token');
+          handler(req, res);
+          return;
+        }
+        res.writeHead(unavailableStatus).end('endpoint unavailable');
+      });
+      return requests;
+    }
+
+    function sendJson(res: ServerResponse, data: unknown, status = 200) {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    }
+
+    it.each([404, 405, 501])('claims only the daily allowance after unavailable endpoints (%i)', async (statusCode) => {
+      let claimed = false;
+      let body = '';
+      const requests = await startClaimServer((req, res) => {
+        if (req.url === '/claim/api/status' && req.method === 'GET') {
+          sendJson(res, { enabled: true, claimed_today: claimed, available: claimed ? 0 : 12.34 });
+          return;
+        }
+        if (req.url === '/claim/api/daily' && req.method === 'POST') {
+          expect(req.headers['content-type']).toBe('application/json');
+          req.setEncoding('utf8');
+          req.on('data', (chunk: string) => { body += chunk; });
+          req.on('end', () => {
+            claimed = true;
+            sendJson(res, { amount: 7.5 });
+          });
+          return;
+        }
+        res.writeHead(404).end();
+      }, statusCode);
+
+      const result = await adapter.checkin(`${baseUrl}/`, 'Bearer jwt-token');
+
+      expect(requests).toEqual([...priorRequests,
+        'GET /claim/api/status', 'POST /claim/api/daily', 'GET /claim/api/status']);
+      expect(body).toBe('{}');
+      expect(result).toEqual({ success: true, message: 'check-in success, reward 7.5', reward: '7.5' });
+    });
+
+    it.each([
+      { enabled: true, claimed_today: true, available: 10, success: true, message: 'already checked in today' },
+      { enabled: true, claimed_today: false, available: 0, success: true, message: '余额已满，无需领取' },
+      { enabled: true, claimed_today: false, available: 0.009, success: true, message: '余额已满，无需领取' },
+      { enabled: false, claimed_today: false, available: 10, success: false, message: '每日领取已暂停' },
+    ])('does not post for non-claimable status: $message ($available)', async ({ success, message, ...status }) => {
+      const requests = await startClaimServer((_req, res) => sendJson(res, status));
+      expect(await adapter.checkin(baseUrl, 'jwt-token')).toEqual({ success, message });
+      expect(requests).toEqual([...priorRequests, 'GET /claim/api/status']);
+    });
+
+    it.each([401, 403, 429, 500])('preserves status HTTP %i without attempting a claim', async (status) => {
+      const requests = await startClaimServer((_req, res) => sendJson(res, { error: 'upstream error' }, status));
+      await expect(adapter.checkin(baseUrl, 'jwt-token')).rejects.toThrow(`HTTP ${status}:`);
+      expect(requests).toEqual([...priorRequests, 'GET /claim/api/status']);
+    });
+
+    it.each([
+      { error: 'unavailable' },
+      { enabled: true, claimed_today: false },
+      { enabled: true, claimed_today: false, available: 'invalid' },
+      { enabled: true, claimed_today: 'false', available: 10 },
+    ])('rejects an invalid status before claiming: %j', async (status) => {
+      const requests = await startClaimServer((_req, res) => sendJson(res, status));
+      await expect(adapter.checkin(baseUrl, 'jwt-token')).rejects.toThrow('Invalid check-in status');
+      expect(requests).toEqual([...priorRequests, 'GET /claim/api/status']);
+    });
+
+    it.each([false, true])('confirms a concurrent HTTP 409 claim before treating it as success (%s)', async (confirmed) => {
+      let attempted = false;
+      const requests = await startClaimServer((req, res) => {
+        if (req.method === 'POST') {
+          attempted = true;
+          sendJson(res, { error: 'conflict' }, 409);
+          return;
+        }
+        sendJson(res, { enabled: true, claimed_today: attempted && confirmed, available: 10 });
+      });
+      const result = adapter.checkin(baseUrl, 'jwt-token');
+      if (confirmed) {
+        await expect(result).resolves.toEqual({ success: true, message: 'already checked in today' });
+      } else {
+        await expect(result).rejects.toThrow('HTTP 409:');
+      }
+      expect(requests).toEqual([...priorRequests,
+        'GET /claim/api/status', 'POST /claim/api/daily', 'GET /claim/api/status']);
+    });
+
+    it('rejects a successful POST if status still says unclaimed', async () => {
+      await startClaimServer((req, res) => sendJson(res, req.method === 'GET'
+        ? { enabled: true, claimed_today: false, available: 10 }
+        : { amount: 10 }));
+      await expect(adapter.checkin(baseUrl, 'jwt-token')).rejects.toThrow('Check-in was not confirmed');
+    });
+
+    it('does not count an error response as a successful claim', async () => {
+      await startClaimServer((req, res) => sendJson(res, req.method === 'GET'
+        ? { enabled: true, claimed_today: false, available: 10 }
+        : { error: 'claim rejected' }));
+      await expect(adapter.checkin(baseUrl, 'jwt-token')).rejects.toThrow('Invalid check-in receipt');
+    });
+
+    it.each([401, 403, 429, 500])('preserves claim HTTP %i for authentication and retry handling', async (status) => {
+      const requests = await startClaimServer((req, res) => {
+        if (req.method === 'GET') {
+          sendJson(res, { enabled: true, claimed_today: false, available: 10 });
+        } else {
+          sendJson(res, { error: 'upstream error' }, status);
+        }
+      });
+      await expect(adapter.checkin(baseUrl, 'jwt-token')).rejects.toThrow(`HTTP ${status}:`);
+      expect(requests).toEqual([...priorRequests, 'GET /claim/api/status', 'POST /claim/api/daily']);
+    });
+  });
+
   describe('custom daily check-in compatibility', () => {
     it('checks status, claims, and verifies through the custom API endpoints', async () => {
       let canCheckin = true;

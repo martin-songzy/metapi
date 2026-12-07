@@ -214,13 +214,15 @@ Sub2API 常见 JWT 短期会话机制，和传统 NewAPI 站点差异较大。�
 
 #### 自动签到与兼容范围
 
-当前适配器支持原有签到接口，以及星驰等二次开发站点使用的状态查询与领取接口：
+当前适配器支持以下签到接口变体，按表格顺序尝试：
 
-| 用途 | 方法 | 路径 |
+| 用途 | 查询状态（`GET`） | 领取奖励（`POST`） |
 |------|------|------|
-| 原有签到接口 | `POST` | `/api/v1/check-in` |
-| 兼容接口：查询签到状态 | `GET` | `/api/v1/user/checkin` |
-| 兼容接口：领取签到奖励 | `POST` | `/api/v1/user/checkin` |
+| 原有签到接口 | — | `/api/v1/check-in` |
+| 兑换页面签到 | `/api/v1/redeem/checkin` | `/api/v1/redeem/checkin` |
+| 自定义每日签到 | `/api/checkin/status` | `/api/checkin` |
+| 用户签到接口 | `/api/v1/user/checkin` | `/api/v1/user/checkin` |
+| OpenMinds 每日领取 | `/claim/api/status` | `/claim/api/daily` |
 
 Metapi 先尝试原有签到接口，只有收到 HTTP **404、405 或 501** 时才尝试兼容接口。鉴权失败、限流等其他错误会保留原始错误，不会被当成路径缺失。
 
@@ -231,7 +233,9 @@ Metapi 先尝试原有签到接口，只有收到 HTTP **404、405 或 501** 时
 - 尚未签到：发送签到 POST，再次查询状态确认领取成功。
 - 提交时返回 HTTP 409，且 `reason` 为 `CHECKIN_ALREADY_CLAIMED`：视为已在其他页面或任务中完成签到，按“今日已签到”处理；其他 409 错误仍作为失败报告。
 
-签到使用 Session 的 `auth_token` 作为 Bearer 凭据，两个 POST 接口均发送空 JSON 对象 `{}`。主站点 URL 仍填写站点根地址，无需手动拼接签到路径。不同二次开发站点可能使用其他接口或状态格式，不能仅凭基于 Sub2API 就认定支持自动签到。
+签到使用 Session 的 `auth_token` 作为 Bearer 凭据，POST 请求发送空 JSON 对象 `{}`。主站点 URL 仍填写站点根地址，无需手动拼接签到路径。不同二次开发站点可能使用其他接口或状态格式，不能仅凭基于 Sub2API 就认定支持自动签到。
+
+OpenMinds 的每日领取服务返回原始 JSON，使用 `enabled`、`claimed_today` 和 `available` 判断是否可领取。暂停时不提交；已领取时不重复记录奖励；余额已满（可领金额小于 `$0.01`）时显示“余额已满，无需领取”。仅在确认领取成功后，按响应中的 `amount` 记录实际奖励；并发领取产生的 HTTP 409 需要复查状态确认已领取。邀请奖励 `/claim/api/rewards` 不属于自动签到范围。
 
 如果余额查询正常但签到返回 404，请先确认站点平台类型为 `sub2api`，以及运行中的 Metapi 已更新到包含上述兼容逻辑的代码。修改源码后需要重新构建并更新运行实例；Docker 部署需要构建并部署新镜像，单纯重启旧镜像不会加载本地修改。
 
