@@ -108,6 +108,7 @@ curl -H "Authorization: Bearer your-token" \
 - `balanceRefresh.accounts[]` 记录每个账号本次刷新的结果：`refreshed` 表示成功，`failed` 表示失败，`skipped` 表示连接不支持刷新或站点已禁用。余额刷新失败不影响已完成的模型检测结果。
 - 每条刷新记录包含 `accountId`、`siteId`、`status`、`balance`、`refreshedAt`、`reason`；只有 `refreshed` 的 `balance` 是本次刷新的金额，`0` 也是有效余额。
 - 完成响应的 `available[]` 增加 `accountId`、`balanceRefreshStatus`、`balanceRefreshedAt`、`balanceRefreshReason`。成功时 `balance` 使用本次任务保存的金额；失败、跳过或没有本次刷新记录时，金额仅供历史参考。同步 `/run` 和异步 `/status` 使用相同规则，查询状态不会再次刷新余额。
+- 结果按站点展示余额，站点名后不附加账号编号。刷新成功直接显示金额（如 `$12.34`）；未刷新显示原金额并标注“（未刷新）”（如 `$12.34（未刷新）`）。
 
 #### 请求体
 
@@ -152,6 +153,12 @@ curl -X POST \
     "unsupported": 3,
     "inconclusive": 2,
     "durationMs": 12500
+  },
+  "balanceRefresh": {
+    "accounts": [
+      { "accountId": 21, "siteId": 1, "status": "refreshed", "balance": 100.5, "refreshedAt": "2026-09-18T10:30:15Z", "reason": null },
+      { "accountId": 34, "siteId": 2, "status": "failed", "balance": null, "refreshedAt": null, "reason": "余额刷新失败，显示历史金额" }
+    ]
   },
   "available": [
     {
@@ -203,6 +210,10 @@ curl -X POST \
   - `inconclusive`: 不确定数量（超时/网络错误）
   - `durationMs`: 总耗时（毫秒）
 - `available[]`: **仅返回可用的模型**
+  - `accountId`: 用于关联余额刷新记录的账号 ID，不附加到站点名称中
+  - `balanceRefreshStatus`: `refreshed`、`failed`、`skipped`；无本次刷新记录时为 `null`
+  - `balanceRefreshedAt`: 本次刷新时间，未刷新时为 `null`
+  - `balanceRefreshReason`: 失败或跳过说明，刷新成功时为 `null`
   - `siteId`: 站点ID
   - `siteName`: 站点名称
   - `modelName`: 模型名称
