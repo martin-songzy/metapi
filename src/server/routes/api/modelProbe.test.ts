@@ -254,6 +254,38 @@ describe('model probe API routes', () => {
   });
 
   describe('site probe profiles', () => {
+    it('persists, reloads and clears probe headers without changing production headers or another site', async () => {
+      const other = await db.insert(schema.sites).values({
+        name: 'other', url: 'https://other.example.com', platform: 'new-api',
+      }).returning({ id: schema.sites.id }).get();
+      const saved = await app.inject({ method: 'PUT', url: `/api/model-probe/sites/${siteId}`,
+        payload: { probeHeaders: { 'X-Probe-Client': 'client-a' } } });
+      expect(saved.statusCode).toBe(200);
+      expect(saved.json().site.probeHeaders).toEqual({ 'x-probe-client': 'client-a' });
+      const listed = (await app.inject({ method: 'GET', url: '/api/model-probe/sites' })).json().sites;
+      expect(listed.find((site: { id: number }) => site.id === siteId).probeHeaders).toEqual({ 'x-probe-client': 'client-a' });
+      expect(listed.find((site: { id: number }) => site.id === other.id).probeHeaders).toEqual({});
+      expect((await db.select().from(schema.sites).all()).every((site) => site.customHeaders === null)).toBe(true);
+      const headersService = await import('../../services/modelProbeHeadersService.js');
+      expect(await headersService.loadModelProbeHeaders(siteId)).toEqual({ 'x-probe-client': 'client-a' });
+      await app.inject({ method: 'PUT', url: `/api/model-probe/sites/${siteId}`, payload: { probeUserAgent: 'test-agent' } });
+      expect(await headersService.loadModelProbeHeaders(siteId)).toEqual({ 'x-probe-client': 'client-a' });
+      const cleared = await app.inject({ method: 'PUT', url: `/api/model-probe/sites/${siteId}`, payload: { probeHeaders: {} } });
+      expect(cleared.statusCode).toBe(200);
+      expect(cleared.json().site.probeHeaders).toEqual({});
+      expect(await headersService.loadModelProbeHeaders(siteId)).toEqual({});
+    });
+
+    it.each([
+      { 'bad name': 'value' }, { 'X-Test': 'a', 'x-test': 'b' },
+      { 'x-test': 'value\r\ninjected: true' }, { 'x-test\n': 'value' }, { '': 'value' },
+      { 'x-test': 'value\0' }, { 'x-test': 123 },
+    ])('rejects invalid probe headers without persisting them', async (probeHeaders) => {
+      const response = await app.inject({ method: 'PUT', url: `/api/model-probe/sites/${siteId}`, payload: { probeHeaders } });
+      expect(response.statusCode).toBe(400);
+      const service = await import('../../services/modelProbeHeadersService.js');
+      expect(await service.loadModelProbeHeaders(siteId)).toEqual({});
+    });
     it('lists sites with their probe profile and never leaks the site api key', async () => {
       const response = await app.inject({ method: 'GET', url: '/api/model-probe/sites' });
 

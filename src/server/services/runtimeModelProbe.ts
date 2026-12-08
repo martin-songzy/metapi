@@ -1,3 +1,5 @@
+import { loadModelProbeHeaders } from './modelProbeHeadersService.js';
+import { readSiteCustomHeaders } from './siteCustomHeaders.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { buildOauthProviderHeaders } from './oauth/service.js';
 import { withSiteRecordProxyRequestInit } from './siteProxy.js';
@@ -152,10 +154,9 @@ function classifyFailureKind(status: number, rawErrorText: string, error?: unkno
 /**
  * Fallback budget for callers that pass no `maxTokens`.
  *
- * Matches `MODEL_PROBE_DEFAULT_MAX_TOKENS` but is duplicated rather than imported:
- * this module is on the probe hot path and importing the config service — which
- * touches the db — would pull a database dependency into it. A test asserts the two
- * stay equal.
+ * Matches `MODEL_PROBE_DEFAULT_MAX_TOKENS` but is kept local to avoid coupling
+ * the runtime request builder to the full probe configuration service.
+ * A test asserts the two stay equal.
  */
 export const RUNTIME_PROBE_FALLBACK_MAX_TOKENS = 64;
 
@@ -274,6 +275,11 @@ export async function probeRuntimeModel(input: {
       };
     }
 
+    const probeHeaders = await loadModelProbeHeaders(input.site.id);
+    const probeSite = Object.keys(probeHeaders).length > 0 ? {
+      ...input.site,
+      customHeaders: JSON.stringify({ ...readSiteCustomHeaders(input.site.customHeaders), ...probeHeaders }),
+    } : input.site;
     const downstreamHeaders = input.userAgent?.trim()
       ? { 'user-agent': input.userAgent.trim() }
       : {};
@@ -326,7 +332,7 @@ export async function probeRuntimeModel(input: {
         request,
         buildInit: async (_requestUrl, requestForFetch) => {
           const init = await withSiteRecordProxyRequestInit(
-            input.site,
+            probeSite,
             {
               method: 'POST',
               headers: requestForFetch.headers,

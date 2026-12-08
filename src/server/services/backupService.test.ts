@@ -55,6 +55,114 @@ describe('backupService', () => {
     delete process.env.DATA_DIR;
   });
 
+  it.each(['accounts', 'all'] as const)('roundtrips site probe headers through JSON %s backups into an empty database', async (type) => {
+    const headersService = await import('./modelProbeHeadersService.js');
+    await db.insert(schema.sites).values({
+      id: 1, name: 'source', url: 'https://source.example.com', platform: 'new-api',
+    }).run();
+    await headersService.saveModelProbeHeaders(1, { 'x-probe-token': 'source-secret' });
+    // Orphaned settings must not be exported as credentials for a nonexistent site.
+    await headersService.saveModelProbeHeaders(999, { authorization: 'orphan-secret' });
+
+    const exported = JSON.parse(JSON.stringify(await backupService.exportBackup(type)));
+    expect(exported.accounts.siteModelProbeHeaders).toEqual([
+      { siteId: 1, headers: { 'x-probe-token': 'source-secret' } },
+    ]);
+    if (type === 'all') {
+      expect(exported.preferences.settings.some((row: { key: string }) => row.key.startsWith('model_probe_headers_v1:'))).toBe(false);
+      // Even legacy preference keys must not override the account section.
+      exported.preferences.settings.push({ key: 'model_probe_headers_v1:1', value: { authorization: 'wrong-secret' } });
+    }
+    await db.delete(schema.settings).run();
+    await db.delete(schema.sites).run();
+
+    const result = await backupService.importBackup(exported);
+    expect(result.sections.accounts).toBe(true);
+    expect((await db.select().from(schema.sites).get()).url).toBe('https://source.example.com');
+    expect(await headersService.loadModelProbeHeaders(1)).toEqual({ 'x-probe-token': 'source-secret' });
+    expect(await headersService.loadModelProbeHeaders(999)).toEqual({});
+  });
+
+  it.each([true, false])('clears old credentials when restoring a different site with the same ID (legacy=%s)', async (legacy) => {
+    const headersService = await import('./modelProbeHeadersService.js');
+    await db.insert(schema.sites).values({
+      id: 1, name: 'replacement', url: 'https://replacement.example.com', platform: 'new-api',
+    }).run();
+    await headersService.saveModelProbeHeaders(1, { authorization: 'replacement-secret' });
+    const exported = JSON.parse(JSON.stringify(await backupService.exportBackup('accounts')));
+    if (legacy) delete exported.accounts.siteModelProbeHeaders;
+
+    await db.update(schema.sites).set({ name: 'old', url: 'https://old.example.com' }).where(eq(schema.sites.id, 1)).run();
+    await headersService.saveModelProbeHeaders(1, { authorization: 'old-secret' });
+    await headersService.saveModelProbeHeaders(999, { authorization: 'orphan-secret' });
+    // The prefix contains underscores; unrelated keys must survive clearing.
+    await db.insert(schema.settings).values({ key: 'modelXprobeXheadersXv1:1', value: '"unrelated"' }).run();
+
+    await backupService.importBackup(exported);
+    expect((await db.select().from(schema.sites).get()).url).toBe('https://replacement.example.com');
+    expect(await headersService.loadModelProbeHeaders(1)).toEqual(legacy ? {} : { authorization: 'replacement-secret' });
+    expect(await headersService.loadModelProbeHeaders(999)).toEqual({});
+    expect(await db.select().from(schema.settings).where(eq(schema.settings.key, 'modelXprobeXheadersXv1:1')).get()).toBeTruthy();
+  });
+
+  it('excludes probe credentials from preferences exports and ignores them in preferences-only imports', async () => {
+    const headersService = await import('./modelProbeHeadersService.js');
+    await db.insert(schema.sites).values({
+      id: 1, name: 'local', url: 'https://local.example.com', platform: 'new-api',
+    }).run();
+    await headersService.saveModelProbeHeaders(1, { authorization: 'local-secret' });
+    const exported = JSON.parse(JSON.stringify(await backupService.exportBackup('preferences')));
+    expect(exported.preferences.settings.some((row: { key: string }) => row.key.startsWith('model_probe_headers_v1:'))).toBe(false);
+
+    exported.preferences.settings.push(
+      { key: 'model_probe_headers_v1:1', value: { authorization: 'other-instance-secret' } },
+      { key: 'model_probe_headers_v1:2', value: { authorization: 'orphan-secret' } },
+      { key: 'theme', value: 'dark' },
+    );
+    const result = await backupService.importBackup(exported);
+    expect(result.appliedSettings).toContainEqual({ key: 'theme', value: 'dark' });
+    expect(result.appliedSettings.some((row) => row.key.startsWith('model_probe_headers_v1:'))).toBe(false);
+    expect(await headersService.loadModelProbeHeaders(1)).toEqual({ authorization: 'local-secret' });
+    expect(await headersService.loadModelProbeHeaders(2)).toEqual({});
+    expect((await db.select().from(schema.sites).get()).url).toBe('https://local.example.com');
+  });
+
+  it('ignores malformed and dangling optional probe header rows in backup JSON', async () => {
+    const headersService = await import('./modelProbeHeadersService.js');
+    await db.insert(schema.sites).values({
+      id: 1, name: 'source', url: 'https://source.example.com', platform: 'new-api',
+    }).run();
+    const exported = JSON.parse(JSON.stringify(await backupService.exportBackup('accounts')));
+    exported.accounts.siteModelProbeHeaders = [
+      null,
+      { siteId: 1, headers: { 'bad header': 'invalid' } },
+      { siteId: 999, headers: { authorization: 'dangling-secret' } },
+      { siteId: '1', headers: { authorization: 'invalid-id-secret' } },
+      { siteId: 1, headers: { 'X-Probe-Token': ' valid-secret ' } },
+    ];
+    await backupService.importBackup(exported);
+    expect(await headersService.loadModelProbeHeaders(1)).toEqual({ 'x-probe-token': 'valid-secret' });
+    expect(await headersService.loadModelProbeHeaders(999)).toEqual({});
+
+    // A wrongly shaped optional field behaves like a file predating the field.
+    exported.accounts.siteModelProbeHeaders = { invalid: true };
+    await backupService.importBackup(exported);
+    expect(await headersService.loadModelProbeHeaders(1)).toEqual({});
+  });
+
+  it('rolls back header clearing if the account restore fails', async () => {
+    const headersService = await import('./modelProbeHeadersService.js');
+    await db.insert(schema.sites).values({
+      id: 1, name: 'local', url: 'https://local.example.com', platform: 'new-api',
+    }).run();
+    await headersService.saveModelProbeHeaders(1, { authorization: 'local-secret' });
+    const exported = JSON.parse(JSON.stringify(await backupService.exportBackup('accounts')));
+    delete exported.accounts.sites[0].url;
+    await expect(backupService.importBackup(exported)).rejects.toThrow();
+    expect(await headersService.loadModelProbeHeaders(1)).toEqual({ authorization: 'local-secret' });
+    expect((await db.select().from(schema.sites).get()).url).toBe('https://local.example.com');
+  });
+
   it('exports backup-owned config in v2.1 backups and still roundtrips core connection fields', async () => {
     const now = new Date().toISOString();
     const site = await db.insert(schema.sites).values({

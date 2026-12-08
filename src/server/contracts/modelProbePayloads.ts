@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseSiteCustomHeadersInput } from '../services/siteCustomHeaders.js';
 
 import {
   MODEL_PROBE_ENDPOINT_TYPES,
@@ -94,6 +95,19 @@ export const probeUserAgentSchema = z.string().trim().max(MAX_PROBE_USER_AGENT_L
 const modelProbeSiteConfigPayloadSchema = z.object({
   probeEndpointType: probeEndpointTypeSchema.optional(),
   probeUserAgent: probeUserAgentSchema.optional(),
+  probeHeaders: z.record(z.string(), z.string()).superRefine((headers, ctx) => {
+    const seen = new Set<string>();
+    for (const [name, value] of Object.entries(headers)) {
+      const key = name.trim().toLowerCase();
+      if (/[\r\n]/.test(name) || /[\r\n]/.test(value) || seen.has(key)) {
+        ctx.addIssue({ code: 'custom', message: '请求头不能换行或重复（名称不区分大小写）' });
+        return;
+      }
+      seen.add(key);
+    }
+    const parsed = parseSiteCustomHeadersInput(headers);
+    if (!parsed.valid) ctx.addIssue({ code: 'custom', message: '请求头名称或值无效' });
+  }).transform((headers) => parseSiteCustomHeadersInput(headers).headers ?? {}).optional(),
   modelProbeEnabled: z.boolean().optional(),
 }).strict();
 

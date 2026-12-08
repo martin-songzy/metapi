@@ -1,5 +1,7 @@
+import { mergeHeadersWithSiteCustomHeaders } from './siteCustomHeaders.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const loadModelProbeHeadersMock = vi.fn();
 const resolveUpstreamEndpointCandidatesMock = vi.fn();
 const buildUpstreamEndpointRequestMock = vi.fn();
 const dispatchRuntimeRequestMock = vi.fn();
@@ -7,6 +9,10 @@ const resolveChannelProxyUrlMock = vi.fn();
 const withSiteRecordProxyRequestInitMock = vi.fn();
 const getOauthInfoFromAccountMock = vi.fn();
 const buildOauthProviderHeadersMock = vi.fn();
+
+vi.mock('./modelProbeHeadersService.js', () => ({
+  loadModelProbeHeaders: (...args: unknown[]) => loadModelProbeHeadersMock(...args),
+}));
 
 vi.mock('./upstreamEndpointRuntime.js', () => ({
   resolveUpstreamEndpointCandidates: (...args: unknown[]) => resolveUpstreamEndpointCandidatesMock(...args),
@@ -51,6 +57,7 @@ describe('probeRuntimeModel', () => {
 
   beforeEach(() => {
     vi.resetModules();
+    loadModelProbeHeadersMock.mockReset().mockResolvedValue({});
     resolveUpstreamEndpointCandidatesMock.mockReset();
     buildUpstreamEndpointRequestMock.mockReset();
     dispatchRuntimeRequestMock.mockReset();
@@ -374,6 +381,36 @@ describe('probeRuntimeModel', () => {
       httpStatus: null,
       endpointUsed: 'chat',
     });
+  });
+
+  it('merges only the selected site probe headers while retaining generated authentication', async () => {
+    loadModelProbeHeadersMock.mockImplementation(async (siteId: number) => siteId === 1 ? {
+      'x-test-client': 'probe-only', authorization: 'Bearer override', 'user-agent': 'header-agent',
+    } : {});
+    resolveUpstreamEndpointCandidatesMock.mockResolvedValue(['chat']);
+    buildUpstreamEndpointRequestMock.mockReturnValue({
+      path: '/v1/chat/completions', headers: { authorization: 'Bearer actual' },
+      body: { model: 'gpt-5.4' }, runtime: { executor: 'default', modelName: 'gpt-5.4', stream: false },
+    });
+    withSiteRecordProxyRequestInitMock.mockImplementation(async (probeSite, init) => ({
+      ...init, headers: mergeHeadersWithSiteCustomHeaders(probeSite.customHeaders, init.headers),
+    }));
+    const sent: Headers[] = [];
+    dispatchRuntimeRequestMock.mockImplementation(async (input) => {
+      const init = await input.buildInit(input.targetUrl, input.request);
+      sent.push(new Headers(init.headers));
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }), { status: 200 });
+    });
+    const { probeRuntimeModel } = await import('./runtimeModelProbe.js');
+    const original = { ...site, customHeaders: JSON.stringify({ 'x-existing': 'retained' }) };
+    await probeRuntimeModel({ site: original, account, modelName: 'gpt-5.4', timeoutMs: 1000, userAgent: 'profile-agent' });
+    await probeRuntimeModel({ site: { ...original, id: 2 }, account, modelName: 'gpt-5.4', timeoutMs: 1000 });
+    expect(sent[0].get('x-test-client')).toBe('probe-only');
+    expect(sent[0].get('x-existing')).toBe('retained');
+    expect(sent[0].get('authorization')).toBe('Bearer actual');
+    expect(sent[0].get('user-agent')).toBe('profile-agent');
+    expect(sent[1].get('x-test-client')).toBeNull();
+    expect(original.customHeaders).toBe(JSON.stringify({ 'x-existing': 'retained' }));
   });
 
   it('lets the dedicated probe user-agent override site custom headers', async () => {

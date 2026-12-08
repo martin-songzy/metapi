@@ -19,6 +19,7 @@ import {
   visualRulesToPayloadRules,
 } from './settings/payloadRulesVisual.js';
 import { PAYLOAD_RULE_PROTOCOL_OPTIONS } from './settings/payloadRuleProtocolOptions.js';
+import ModelProbeHeadersPanel from './settings/ModelProbeHeadersPanel.js';
 import ProxyPoolPanel from './settings/ProxyPoolPanel.js';
 import UpdateCenterSection from './settings/UpdateCenterSection.js';
 import {
@@ -1858,6 +1859,11 @@ export default function Settings() {
             </button>
           </div>
         </div>
+
+        <ModelProbeHeadersPanel
+          inputStyle={inputStyle}
+          onToast={(kind, message) => (kind === 'success' ? toast.success(message) : toast.error(message))}
+        />
 
         <div className="card animate-slide-up stagger-4" style={{ padding: 20 }}>
           <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 8 }}>下游访问令牌（PROXY_TOKEN）</div>

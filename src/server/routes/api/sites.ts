@@ -3,6 +3,7 @@ import { db, schema } from '../../db/index.js';
 import { getInsertedRowId } from '../../db/insertHelpers.js';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { detectSite } from '../../services/siteDetector.js';
+import { deleteSite } from '../../services/siteDeletionService.js';
 import { invalidateSiteProxyCache } from '../../services/siteProxy.js';
 import { formatUtcSqlDateTime } from '../../services/localTimeService.js';
 import { invalidateTokenRouterCache } from '../../services/tokenRouter.js';
@@ -804,7 +805,7 @@ export async function sitesRoutes(app: FastifyInstance) {
   // Delete a site
   app.delete<{ Params: { id: string } }>('/api/sites/:id', async (request) => {
     const id = parseInt(request.params.id);
-    await db.delete(schema.sites).where(eq(schema.sites.id, id)).run();
+    await deleteSite(id);
     invalidateSiteCaches();
     return { success: true };
   });
@@ -849,7 +850,7 @@ export async function sitesRoutes(app: FastifyInstance) {
 
       try {
         if (action === 'delete') {
-          await db.delete(schema.sites).where(eq(schema.sites.id, id)).run();
+          await deleteSite(id);
         } else if (action === 'setProxyRef') {
           await db.update(schema.sites)
             .set({ proxyRef: batchProxyRef.proxyRef, updatedAt: new Date().toISOString() })

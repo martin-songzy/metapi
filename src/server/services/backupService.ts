@@ -14,6 +14,14 @@ import { invalidateSiteProxyCache } from './siteProxy.js';
 import { PLATFORM_ALIASES, detectPlatformByUrlHint } from '../../shared/platformIdentity.js';
 import { normalizeModelProbeEndpointType } from '../../shared/modelProbeEndpointTypes.js';
 import { MAX_PROBE_USER_AGENT_LENGTH } from '../contracts/modelProbePayloads.js';
+import {
+  deleteModelProbeHeaders,
+  exportSiteModelProbeHeaders,
+  isModelProbeHeadersSettingKey,
+  saveModelProbeHeaders,
+  type SiteModelProbeHeaders,
+} from './modelProbeHeadersService.js';
+import { readSiteCustomHeaders } from './siteCustomHeaders.js';
 
 const BACKUP_VERSION = '2.1';
 
@@ -131,6 +139,9 @@ type BackupDownstreamApiKeyRow = Pick<DownstreamApiKeyRow,
 interface AccountsBackupSection {
   sites: SiteRow[];
   siteApiEndpoints?: SiteApiEndpointRow[];
+  // Site-bound credentials travel with sites, never as preferences keyed by local IDs.
+  // Older backups omit this field and restore with no probe headers.
+  siteModelProbeHeaders?: SiteModelProbeHeaders[];
   accounts: BackupAccountRow[];
   accountTokens: AccountTokenRow[];
   tokenRoutes: TokenRouteRow[];
@@ -1424,6 +1435,7 @@ async function exportAccountsSection(): Promise<AccountsBackupSection> {
   return {
     sites,
     siteApiEndpoints,
+    siteModelProbeHeaders: await exportSiteModelProbeHeaders(sites.map((site) => site.id)),
     accounts: accounts.map(({ balanceUsed: _balanceUsed, lastCheckinAt: _lastCheckinAt, lastBalanceRefresh: _lastBalanceRefresh, ...row }) => row),
     accountTokens,
     tokenRoutes,
@@ -1468,7 +1480,7 @@ async function exportAccountsSection(): Promise<AccountsBackupSection> {
 
 async function exportPreferencesSection(): Promise<PreferencesBackupSection> {
   const settings = (await db.select().from(schema.settings).all())
-    .filter((row) => !EXCLUDED_SETTING_KEYS.has(row.key))
+    .filter((row) => !EXCLUDED_SETTING_KEYS.has(row.key) && !isModelProbeHeadersSettingKey(row.key))
     .map((row) => ({
       key: row.key,
       value: parseSettingValue(row.value),
@@ -1512,6 +1524,9 @@ function coerceAccountsSection(input: unknown): AccountsBackupSection | null {
   const siteApiEndpoints = Array.isArray(input.siteApiEndpoints)
     ? input.siteApiEndpoints as SiteApiEndpointRow[]
     : undefined;
+  const siteModelProbeHeaders = Array.isArray(input.siteModelProbeHeaders)
+    ? input.siteModelProbeHeaders as SiteModelProbeHeaders[]
+    : undefined;
   const accounts = Array.isArray(input.accounts) ? input.accounts as BackupAccountRow[] : null;
   const accountTokens = Array.isArray(input.accountTokens) ? input.accountTokens as AccountTokenRow[] : null;
   const tokenRoutes = Array.isArray(input.tokenRoutes) ? input.tokenRoutes as TokenRouteRow[] : null;
@@ -1548,6 +1563,7 @@ function coerceAccountsSection(input: unknown): AccountsBackupSection | null {
   return {
     sites,
     siteApiEndpoints,
+    siteModelProbeHeaders,
     accounts,
     accountTokens,
     tokenRoutes,
@@ -1571,7 +1587,7 @@ function coercePreferencesSection(input: unknown): PreferencesBackupSection | nu
     .map((row) => {
       if (!isRecord(row)) return null;
       const key = typeof row.key === 'string' ? row.key.trim() : '';
-      if (!key || EXCLUDED_SETTING_KEYS.has(key)) return null;
+      if (!key || EXCLUDED_SETTING_KEYS.has(key) || isModelProbeHeadersSettingKey(key)) return null;
       return { key, value: row.value };
     })
     .filter((row): row is { key: string; value: unknown } => !!row);
@@ -1796,6 +1812,8 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
     await tx.delete(schema.modelProbeKeyResults).run();
     await tx.delete(schema.accountTokens).run();
     await tx.delete(schema.accounts).run();
+    // Always clear local site-bound headers, including when restoring an older file.
+    await deleteModelProbeHeaders(undefined, tx);
     await tx.delete(schema.sites).run();
 
     for (const row of section.sites) {
@@ -1960,6 +1978,11 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
     // would abort the entire restore on the foreign key instead of dropping one
     // stale verdict.
     const importedSiteIds = new Set(section.sites.map((row) => row.id));
+    for (const row of section.siteModelProbeHeaders || []) {
+      if (!isRecord(row) || typeof row.siteId !== 'number' || !importedSiteIds.has(row.siteId)) continue;
+      const headers = readSiteCustomHeaders(row.headers);
+      if (headers) await saveModelProbeHeaders(row.siteId, headers, tx);
+    }
     const importedAccountIds = new Set(section.accounts.map((row) => row.id));
     for (const row of section.modelProbeResults || []) {
       if (!importedSiteIds.has(row.siteId)) continue;
@@ -2181,7 +2204,7 @@ async function importPreferencesSection(section: PreferencesBackupSection): Prom
 
   await db.transaction(async (tx) => {
     for (const row of section.settings) {
-      if (!isSettingValueAcceptable(row.key, row.value)) continue;
+      if (isModelProbeHeadersSettingKey(row.key) || !isSettingValueAcceptable(row.key, row.value)) continue;
 
       await upsertSetting(row.key, row.value, tx);
       applied.push({ key: row.key, value: row.value });

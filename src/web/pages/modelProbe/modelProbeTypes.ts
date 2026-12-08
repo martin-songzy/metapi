@@ -503,7 +503,7 @@ export function siteDraftFromSite(
 export function siteConfigPayloadFromDraft(
   draft: ModelProbeSiteDraft,
   presets: readonly ModelProbeUserAgentPreset[],
-): Required<ModelProbeSiteConfigPayload> {
+): Required<Pick<ModelProbeSiteConfigPayload, 'probeEndpointType' | 'probeUserAgent' | 'modelProbeEnabled'>> {
   return {
     probeEndpointType: draft.probeEndpointType,
     probeUserAgent: resolveDraftUserAgent(draft, presets),

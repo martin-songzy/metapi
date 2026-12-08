@@ -64,6 +64,7 @@ const SITES = [
     status: 'active',
     probeEndpointType: 'auto' as const,
     probeUserAgent: '',
+    probeHeaders: {},
     modelProbeEnabled: true,
   },
   {
@@ -74,6 +75,7 @@ const SITES = [
     status: 'active',
     probeEndpointType: 'chat' as const,
     probeUserAgent: '',
+    probeHeaders: {},
     modelProbeEnabled: true,
   },
 ];

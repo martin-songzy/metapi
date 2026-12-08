@@ -856,6 +856,7 @@ export type ModelProbeSite = {
   status: string;
   probeEndpointType: ModelProbeEndpointTypeOption;
   probeUserAgent: string;
+  probeHeaders: Record<string, string>;
   modelProbeEnabled: boolean;
 };
 
@@ -867,6 +868,7 @@ export type ModelProbeSitesResponse = {
 export type ModelProbeSiteConfigPayload = {
   probeEndpointType?: ModelProbeEndpointTypeOption;
   probeUserAgent?: string;
+  probeHeaders?: Record<string, string>;
   modelProbeEnabled?: boolean;
 };
 

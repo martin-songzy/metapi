@@ -1,5 +1,7 @@
 import { asc, desc, eq } from 'drizzle-orm';
 
+import { loadModelProbeHeaders, saveModelProbeHeaders } from './modelProbeHeadersService.js';
+
 import { db, schema } from '../db/index.js';
 import { normalizeModelProbeEndpointType } from '../../shared/modelProbeEndpointTypes.js';
 import type { ModelProbeEndpointType } from '../../shared/modelProbeEndpointTypes.js';
@@ -511,6 +513,7 @@ export type ModelProbeSiteView = {
   status: string;
   probeEndpointType: ModelProbeEndpointType;
   probeUserAgent: string;
+  probeHeaders: Record<string, string>;
   modelProbeEnabled: boolean;
 };
 
@@ -538,7 +541,7 @@ function toSiteView(row: {
   probeEndpointType: string | null;
   probeUserAgent: string | null;
   modelProbeEnabled: boolean | null;
-}): ModelProbeSiteView {
+}, probeHeaders: Record<string, string>): ModelProbeSiteView {
   return {
     id: row.id,
     name: row.name,
@@ -549,6 +552,7 @@ function toSiteView(row: {
     // so normalize on read the way every other probe reader does.
     probeEndpointType: normalizeModelProbeEndpointType(row.probeEndpointType),
     probeUserAgent: row.probeUserAgent ?? '',
+    probeHeaders,
     modelProbeEnabled: row.modelProbeEnabled !== false,
   };
 }
@@ -564,7 +568,7 @@ export async function listModelProbeSites(): Promise<ModelProbeSiteView[]> {
     )
     .all();
 
-  return rows.map(toSiteView);
+  return Promise.all(rows.map(async (row) => toSiteView(row, await loadModelProbeHeaders(row.id))));
 }
 
 /**
@@ -581,6 +585,7 @@ export async function updateModelProbeSiteConfig(
   patch: {
     probeEndpointType?: ModelProbeEndpointType;
     probeUserAgent?: string;
+    probeHeaders?: Record<string, string>;
     modelProbeEnabled?: boolean;
   },
 ): Promise<ModelProbeSiteView | null> {
@@ -589,6 +594,8 @@ export async function updateModelProbeSiteConfig(
     .where(eq(schema.sites.id, siteId))
     .get();
   if (!existing) return null;
+
+  if (patch.probeHeaders !== undefined) await saveModelProbeHeaders(siteId, patch.probeHeaders);
 
   const updates: Record<string, unknown> = {};
   if (patch.probeEndpointType !== undefined) updates.probeEndpointType = patch.probeEndpointType;
@@ -607,7 +614,7 @@ export async function updateModelProbeSiteConfig(
     .from(schema.sites)
     .where(eq(schema.sites.id, siteId))
     .get();
-  return row ? toSiteView(row) : null;
+  return row ? toSiteView(row, await loadModelProbeHeaders(siteId)) : null;
 }
 
 export type ModelProbeRunRequest = {

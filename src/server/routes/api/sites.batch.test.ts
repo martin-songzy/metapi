@@ -1,5 +1,5 @@
 import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -39,6 +39,51 @@ describe('sites batch routes', () => {
   afterAll(async () => {
     await app.close();
     delete process.env.DATA_DIR;
+  });
+
+  it.each(['single', 'batch'] as const)('cleans only deleted site probe headers on %s deletion', async (mode) => {
+    const headersService = await import('../../services/modelProbeHeadersService.js');
+    await db.insert(schema.sites).values([1, 2, 3].map((id) => ({
+      id, name: `site-${id}`, url: `https://site-${id}.example.com`, platform: 'new-api',
+    }))).run();
+    for (const id of [1, 2, 3]) {
+      await headersService.saveModelProbeHeaders(id, { authorization: `secret-${id}` });
+    }
+    const response = mode === 'single'
+      ? await app.inject({ method: 'DELETE', url: '/api/sites/1' })
+      : await app.inject({ method: 'POST', url: '/api/sites/batch', payload: { ids: [1, 2, 999], action: 'delete' } });
+    expect(response.statusCode).toBe(200);
+    if (mode === 'batch') {
+      expect(response.json()).toMatchObject({ successIds: [1, 2], failedItems: [{ id: 999, message: 'Site not found' }] });
+    }
+    expect(await headersService.loadModelProbeHeaders(1)).toEqual({});
+    expect(await headersService.loadModelProbeHeaders(2)).toEqual(mode === 'batch' ? {} : { authorization: 'secret-2' });
+    expect(await headersService.loadModelProbeHeaders(3)).toEqual({ authorization: 'secret-3' });
+    const settings = await db.select().from(schema.settings).all();
+    expect(settings.map((row) => row.key)).not.toContain('model_probe_headers_v1:1');
+    if (mode === 'batch') expect(settings.map((row) => row.key)).not.toContain('model_probe_headers_v1:2');
+    expect(settings.map((row) => row.key)).toContain('proxy_pool_v1');
+    expect((await db.select().from(schema.sites).all()).map((row) => row.id)).toEqual(mode === 'batch' ? [3] : [2, 3]);
+  });
+
+  it.each(['single', 'batch'] as const)('rolls back %s site deletion if credential cleanup fails', async (mode) => {
+    const headersService = await import('../../services/modelProbeHeadersService.js');
+    await db.insert(schema.sites).values({
+      id: 1, name: 'site-1', url: 'https://site-1.example.com', platform: 'new-api',
+    }).run();
+    await headersService.saveModelProbeHeaders(1, { authorization: 'secret' });
+    const cleanup = vi.spyOn(headersService, 'deleteModelProbeHeaders').mockRejectedValueOnce(new Error('cleanup failed'));
+    try {
+      const response = mode === 'single'
+        ? await app.inject({ method: 'DELETE', url: '/api/sites/1' })
+        : await app.inject({ method: 'POST', url: '/api/sites/batch', payload: { ids: [1], action: 'delete' } });
+      if (mode === 'single') expect(response.statusCode).toBe(500);
+      else expect(response.json()).toMatchObject({ successIds: [], failedItems: [{ id: 1, message: 'cleanup failed' }] });
+      expect((await db.select().from(schema.sites).all()).map((row) => row.id)).toEqual([1]);
+      expect(await headersService.loadModelProbeHeaders(1)).toEqual({ authorization: 'secret' });
+    } finally {
+      cleanup.mockRestore();
+    }
   });
 
   it('sets the proxy reference for selected sites and reports failures', async () => {
