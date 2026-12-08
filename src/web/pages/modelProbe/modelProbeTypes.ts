@@ -426,7 +426,43 @@ export function modelProbeUserAgentPresetIdFromChoice(choice: string): string | 
     : null;
 }
 
+export type ModelProbeHeaderRow = {
+  id: string;
+  name: string;
+  value: string;
+};
+
+let headerRowSeq = 0;
+
+export function createModelProbeHeaderRow(name = '', value = ''): ModelProbeHeaderRow {
+  headerRowSeq += 1;
+  return { id: `probe-header-row-${headerRowSeq}`, name, value };
+}
+
+export function probeHeaderRowsFromHeaders(headers: Record<string, string> = {}): ModelProbeHeaderRow[] {
+  return Object.entries(headers).map(([name, value]) => createModelProbeHeaderRow(name, value));
+}
+
+export function probeHeadersFromRows(rows: readonly ModelProbeHeaderRow[]): Record<string, string> {
+  const entries: [string, string][] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (/[\r\n\0]/.test(row.name)) throw new Error('请填写合法的请求头名称');
+    if (/[\r\n\0]/.test(row.value)) throw new Error('请求头的值不能包含换行或空字符');
+    if (!row.name.trim() && !row.value.trim()) continue;
+    const name = row.name.trim().toLowerCase();
+    if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(name)) {
+      throw new Error('请填写合法的请求头名称');
+    }
+    if (seen.has(name)) throw new Error('请求头名称不能重复（不区分大小写）');
+    seen.add(name);
+    entries.push([name, row.value]);
+  }
+  return Object.fromEntries(entries);
+}
+
 export type ModelProbeSiteDraft = {
+  probeHeaderRows: ModelProbeHeaderRow[];
   probeEndpointType: ModelProbeEndpointType;
   modelProbeEnabled: boolean;
   /** Preset id, or one of the two UI-only sentinels. */
@@ -480,6 +516,7 @@ export function siteDraftFromSite(
   const stored = String(site.probeUserAgent ?? '').trim();
   if (!stored) {
     return {
+      probeHeaderRows: probeHeaderRowsFromHeaders(site.probeHeaders),
       probeEndpointType: normalizeModelProbeEndpointType(site.probeEndpointType),
       modelProbeEnabled: site.modelProbeEnabled !== false,
       userAgentChoice: MODEL_PROBE_UA_INHERIT,
@@ -489,6 +526,7 @@ export function siteDraftFromSite(
 
   const preset = selectableUserAgentPresets(presets).find((entry) => entry.value.trim() === stored);
   return {
+    probeHeaderRows: probeHeaderRowsFromHeaders(site.probeHeaders),
     probeEndpointType: normalizeModelProbeEndpointType(site.probeEndpointType),
     modelProbeEnabled: site.modelProbeEnabled !== false,
     userAgentChoice: preset
@@ -503,8 +541,9 @@ export function siteDraftFromSite(
 export function siteConfigPayloadFromDraft(
   draft: ModelProbeSiteDraft,
   presets: readonly ModelProbeUserAgentPreset[],
-): Required<Pick<ModelProbeSiteConfigPayload, 'probeEndpointType' | 'probeUserAgent' | 'modelProbeEnabled'>> {
+): Required<Pick<ModelProbeSiteConfigPayload, 'probeEndpointType' | 'probeUserAgent' | 'modelProbeEnabled' | 'probeHeaders'>> {
   return {
+    probeHeaders: probeHeadersFromRows(draft.probeHeaderRows),
     probeEndpointType: draft.probeEndpointType,
     probeUserAgent: resolveDraftUserAgent(draft, presets),
     modelProbeEnabled: draft.modelProbeEnabled,
@@ -538,5 +577,12 @@ export function siteDraftEquals(left: ModelProbeSiteDraft, right: ModelProbeSite
   return left.probeEndpointType === right.probeEndpointType
     && left.modelProbeEnabled === right.modelProbeEnabled
     && left.userAgentChoice === right.userAgentChoice
-    && left.customUserAgent.trim() === right.customUserAgent.trim();
+    && left.customUserAgent.trim() === right.customUserAgent.trim()
+    // Keep blank and invalid rows dirty too, so saving can validate them. Row IDs
+    // only keep inputs mounted and do not form part of the stored configuration.
+    && left.probeHeaderRows.length === right.probeHeaderRows.length
+    && left.probeHeaderRows.every((row, index) => (
+      row.name === right.probeHeaderRows[index].name
+      && row.value === right.probeHeaderRows[index].value
+    ));
 }

@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, type ModelProbeSite, type ModelProbeUserAgentPreset } from '../../api.js';
 import { useToast } from '../../components/Toast.js';
 import ModernSelect from '../../components/ModernSelect.js';
+import ResponsiveFormGrid from '../../components/ResponsiveFormGrid.js';
 import ResponsiveFilterPanel from '../../components/ResponsiveFilterPanel.js';
 import { MobileCard, MobileField } from '../../components/MobileCard.js';
 import {
+  createModelProbeHeaderRow,
   MODEL_PROBE_UA_SITE_CUSTOM,
   modelProbeEndpointOptions,
   normalizeModelProbeEndpointType,
@@ -66,7 +68,8 @@ function buildDrafts(
 export function siteHasProbeOverride(site: ModelProbeSite): boolean {
   const endpointOverridden = normalizeModelProbeEndpointType(site.probeEndpointType) !== 'auto';
   const userAgentOverridden = String(site.probeUserAgent ?? '').trim().length > 0;
-  return site.modelProbeEnabled === false || endpointOverridden || userAgentOverridden;
+  const headersOverridden = Object.keys(site.probeHeaders ?? {}).length > 0;
+  return site.modelProbeEnabled === false || endpointOverridden || userAgentOverridden || headersOverridden;
 }
 
 export default function ModelProbeSitesPanel({
@@ -79,15 +82,32 @@ export default function ModelProbeSitesPanel({
   const [drafts, setDrafts] = useState<Record<number, ModelProbeSiteDraft>>(
     () => buildDrafts(sites, userAgents),
   );
-  const [savingSiteId, setSavingSiteId] = useState<number | null>(null);
+  const [savingSiteIds, setSavingSiteIds] = useState<Set<number>>(() => new Set());
   const [keyword, setKeyword] = useState('');
   const [filterOpen, setFilterOpen] = useState(false);
   const [selectedSiteId, setSelectedSiteId] = useState<number | null>(null);
 
-  // Re-seed from the server list so a page refresh drops stale drafts instead of
-  // showing edits against rows that no longer exist.
+  const draftSources = useRef({ sites, userAgents });
+
+  // A save replaces only that site's record. Keep drafts for the other sites;
+  // an explicit refresh replaces all records and re-seeds them from the server.
   useEffect(() => {
-    setDrafts(buildDrafts(sites, userAgents));
+    const previous = draftSources.current;
+    draftSources.current = { sites, userAgents };
+    setDrafts((current) => {
+      const next = buildDrafts(sites, userAgents);
+      for (const site of sites) {
+        const previousSite = previous.sites.find((entry) => entry.id === site.id);
+        const draft = current[site.id];
+        if (previousSite === site && draft && (
+          previous.userAgents === userAgents
+          || !siteDraftEquals(draft, siteDraftFromSite(site, previous.userAgents))
+        )) {
+          next[site.id] = draft;
+        }
+      }
+      return next;
+    });
   }, [sites, userAgents]);
 
   const endpointOptions = useMemo(() => modelProbeEndpointOptions(), []);
@@ -146,9 +166,9 @@ export default function ModelProbeSitesPanel({
 
   const handleSave = async (site: ModelProbeSite) => {
     const draft = drafts[site.id];
-    if (!draft) return;
+    if (!draft || savingSiteIds.has(site.id)) return;
 
-    setSavingSiteId(site.id);
+    setSavingSiteIds((current) => new Set(current).add(site.id));
     try {
       const response = await api.saveModelProbeSiteConfig(
         site.id,
@@ -159,7 +179,11 @@ export default function ModelProbeSitesPanel({
     } catch (error: any) {
       toast.error(error?.message || `保存 ${site.name} 的探测设置失败`);
     } finally {
-      setSavingSiteId(null);
+      setSavingSiteIds((current) => {
+        const next = new Set(current);
+        next.delete(site.id);
+        return next;
+      });
     }
   };
 
@@ -205,6 +229,7 @@ export default function ModelProbeSitesPanel({
         type="checkbox"
         data-testid={`model-probe-site-participation-${site.id}`}
         checked={draft.modelProbeEnabled}
+        disabled={savingSiteIds.has(site.id)}
         onChange={(event) => updateDraft(site.id, { modelProbeEnabled: event.target.checked })}
       />
       参与模型可用性检测
@@ -216,6 +241,7 @@ export default function ModelProbeSitesPanel({
       data-testid={`model-probe-site-endpoint-${site.id}`}
       size="sm"
       value={draft.probeEndpointType}
+      disabled={savingSiteIds.has(site.id)}
       onChange={(value) => updateDraft(site.id, {
         probeEndpointType: normalizeModelProbeEndpointType(value),
       })}
@@ -229,6 +255,7 @@ export default function ModelProbeSitesPanel({
         data-testid={`model-probe-site-user-agent-${site.id}`}
         size="sm"
         value={draft.userAgentChoice}
+        disabled={savingSiteIds.has(site.id)}
         onChange={(value) => updateDraft(site.id, { userAgentChoice: value })}
         options={userAgentOptions}
       />
@@ -238,6 +265,7 @@ export default function ModelProbeSitesPanel({
             type="text"
             data-testid={`model-probe-site-user-agent-custom-${site.id}`}
             value={draft.customUserAgent}
+            disabled={savingSiteIds.has(site.id)}
             onChange={(event) => updateDraft(site.id, { customUserAgent: event.target.value })}
             // A blank override is stored as `''`, and the server reads `''` as
             // "inherit the global default preset" — never as "omit the header".
@@ -257,6 +285,66 @@ export default function ModelProbeSitesPanel({
     </div>
   );
 
+  const renderHeadersControl = (site: ModelProbeSite, draft: ModelProbeSiteDraft) => (
+    <div data-testid={`model-probe-site-headers-${site.id}`}>
+      <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6, marginBottom: 8 }}>
+        仅用于模型测试请求；请求自带的鉴权等同名头优先，User-Agent 沿用探测专用设置。删除全部行后保存即可清空。
+      </div>
+      {draft.probeHeaderRows.map((row, index) => (
+        <div key={row.id} style={{ marginBottom: 10 }}>
+          <ResponsiveFormGrid>
+            <label style={labelStyle}>请求头
+              <input
+                aria-label={`请求头 ${index + 1} · ${site.name}`}
+                style={textInputStyle}
+                value={row.name}
+                disabled={savingSiteIds.has(site.id)}
+                placeholder="例如 x-client-name"
+                onChange={(event) => updateDraft(site.id, {
+                  probeHeaderRows: draft.probeHeaderRows.map((entry) => (
+                    entry.id === row.id ? { ...entry, name: event.target.value } : entry
+                  )),
+                })}
+              />
+            </label>
+            <label style={labelStyle}>值
+              <input
+                aria-label={`值 ${index + 1} · ${site.name}`}
+                style={textInputStyle}
+                value={row.value}
+                disabled={savingSiteIds.has(site.id)}
+                autoComplete="off"
+                placeholder="请求头的值"
+                onChange={(event) => updateDraft(site.id, {
+                  probeHeaderRows: draft.probeHeaderRows.map((entry) => (
+                    entry.id === row.id ? { ...entry, value: event.target.value } : entry
+                  )),
+                })}
+              />
+            </label>
+          </ResponsiveFormGrid>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            aria-label={`删除请求头 ${index + 1} · ${site.name}`}
+            disabled={savingSiteIds.has(site.id)}
+            onClick={() => updateDraft(site.id, {
+              probeHeaderRows: draft.probeHeaderRows.filter((entry) => entry.id !== row.id),
+            })}
+          >删除</button>
+        </div>
+      ))}
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm"
+        disabled={savingSiteIds.has(site.id)}
+        onClick={() => updateDraft(site.id, {
+          probeHeaderRows: [...draft.probeHeaderRows, createModelProbeHeaderRow()],
+        })}
+      >添加请求头</button>
+    </div>
+  );
+
   const renderSaveButton = (site: ModelProbeSite, draft: ModelProbeSiteDraft) => {
     const pristine = siteDraftEquals(draft, siteDraftFromSite(site, userAgents));
     return (
@@ -266,9 +354,9 @@ export default function ModelProbeSitesPanel({
         className="btn btn-ghost"
         style={{ border: '1px solid var(--color-border)', whiteSpace: 'nowrap' }}
         onClick={() => { void handleSave(site); }}
-        disabled={savingSiteId === site.id || pristine}
+        disabled={savingSiteIds.has(site.id) || pristine}
       >
-        {savingSiteId === site.id ? <><span className="spinner spinner-sm" /> 保存中...</> : '保存'}
+        {savingSiteIds.has(site.id) ? <><span className="spinner spinner-sm" /> 保存中...</> : '保存'}
       </button>
     );
   };
@@ -278,7 +366,7 @@ export default function ModelProbeSitesPanel({
       <div style={{ marginBottom: 12 }}>
         <div style={{ fontSize: 15, fontWeight: 600 }}>站点探测设置</div>
         <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 6, lineHeight: 1.6 }}>
-          每个站点可单独决定是否参与模型可用性检测，并指定探测使用的接口类型与 User-Agent。关闭参与开关后，该站点会从网页和 Telegram 的探测中排除，发起探测时显示为灰色且不可选。接口类型选「自动」时按站点平台能力推导；User-Agent 选「继承全局」时使用上方的默认预设。
+          每个站点可单独决定是否参与模型可用性检测，并指定探测使用的接口类型、User-Agent 与请求头。关闭参与开关后，该站点会从网页和 Telegram 的探测中排除，发起探测时显示为灰色且不可选。接口类型选「自动」时按站点平台能力推导；User-Agent 选「继承全局」时使用上方的默认预设。
           <br />
           站点这一列只有「继承全局」和「发送某个具体 UA」两种状态：留空即继承，无法只让单个站点不发送 UA。
           确实需要完全不发送时，请把上方的「默认 User-Agent」设为「自定义 / 不发送」，并让这些站点保持继承全局。
@@ -317,6 +405,7 @@ export default function ModelProbeSitesPanel({
                 <MobileField label="检测范围" stacked value={renderParticipationControl(site, draft)} />
                 <MobileField label="接口类型" stacked value={renderEndpointSelect(site, draft)} />
                 <MobileField label="User-Agent" stacked value={renderUserAgentControl(site, draft)} />
+                <MobileField label="请求头" stacked value={renderHeadersControl(site, draft)} />
               </MobileCard>
             );
           })}
@@ -381,6 +470,10 @@ export default function ModelProbeSitesPanel({
                   </div>
                 </div>
 
+                <div>
+                  <div style={labelStyle}>请求头</div>
+                  {renderHeadersControl(site, draft)}
+                </div>
                 <div>{renderSaveButton(site, draft)}</div>
               </div>
             );

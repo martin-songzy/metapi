@@ -130,6 +130,7 @@ const SITES = [
     status: 'active',
     probeEndpointType: 'auto' as const,
     probeUserAgent: '',
+    probeHeaders: {},
     modelProbeEnabled: true,
   },
   {
@@ -140,6 +141,7 @@ const SITES = [
     status: 'active',
     probeEndpointType: 'chat' as const,
     probeUserAgent: 'my-own-agent/1.0',
+    probeHeaders: {},
     modelProbeEnabled: true,
   },
 ];
@@ -1006,6 +1008,7 @@ describe('ModelProbe per-site configuration panel', () => {
       await flushMicrotasks();
 
       expect(apiMock.saveModelProbeSiteConfig).toHaveBeenCalledWith(4, {
+        probeHeaders: {},
         probeEndpointType: 'messages',
         probeUserAgent: 'codex_cli_rs/0.20.0',
         modelProbeEnabled: false,
@@ -1043,6 +1046,7 @@ describe('ModelProbe per-site configuration panel', () => {
       await flushMicrotasks();
 
       expect(apiMock.saveModelProbeSiteConfig).toHaveBeenCalledWith(9, {
+        probeHeaders: {},
         probeEndpointType: 'chat',
         probeUserAgent: 'edited-agent/2.0',
         modelProbeEnabled: true,
@@ -1115,6 +1119,7 @@ describe('ModelProbe per-site configuration panel', () => {
       await flushMicrotasks();
 
       expect(apiMock.saveModelProbeSiteConfig).toHaveBeenCalledWith(9, {
+        probeHeaders: {},
         probeEndpointType: 'chat',
         probeUserAgent: '',
         modelProbeEnabled: true,
@@ -1268,6 +1273,7 @@ describe('ModelProbe per-site User-Agent with a non-blank global custom preset',
       // Saving `''` here would mean "inherit the global default", which is
       // `claude-code` in this fixture — a different UA than the one selected.
       expect(apiMock.saveModelProbeSiteConfig).toHaveBeenCalledWith(4, {
+        probeHeaders: {},
         probeEndpointType: 'auto',
         probeUserAgent: GLOBAL_CUSTOM_UA,
         modelProbeEnabled: true,
@@ -1307,6 +1313,7 @@ describe('ModelProbe per-site User-Agent with a non-blank global custom preset',
       await flushMicrotasks();
 
       expect(apiMock.saveModelProbeSiteConfig).toHaveBeenCalledWith(4, {
+        probeHeaders: {},
         probeEndpointType: 'messages',
         probeUserAgent: GLOBAL_CUSTOM_UA,
         modelProbeEnabled: true,

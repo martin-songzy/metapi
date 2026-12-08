@@ -77,86 +77,11 @@ describe('Settings model availability probe confirmation', () => {
       modelAvailabilityProbeEnabled: true,
     });
     apiMock.getModelTokenCandidates.mockResolvedValue({ models: {} });
-    apiMock.getModelProbeSites.mockResolvedValue({ sites: [
-      { id: 1, name: '站点 A', url: 'https://a.example.com', probeHeaders: { 'x-client': 'saved-a' } },
-      { id: 2, name: '站点 B', url: 'https://b.example.com', probeHeaders: {} },
-    ] });
-    apiMock.saveModelProbeSiteConfig.mockImplementation(async (_siteId, payload) => ({ site: payload }));
+
   });
 
   afterEach(() => {
     vi.clearAllMocks();
-  });
-
-  it('edits per-site header pairs from Settings, reloads saved values and clears all rows', async () => {
-    let root!: ReactTestRenderer;
-    const mount = async () => {
-      await act(async () => { root = create(<MemoryRouter><ToastProvider><Settings /></ToastProvider></MemoryRouter>); });
-      await flushMicrotasks();
-    };
-    const panel = () => root.root.find((node) => node.props['data-settings-card'] === 'model-probe-headers');
-    const click = async (text: string) => {
-      const button = panel().findAllByType('button').find((node) => collectText(node) === text)!;
-      await act(async () => { await button.props.onClick(); });
-    };
-    const input = (label: string) => panel().find((node) => node.type === 'input' && node.props['aria-label'] === label);
-    const change = async (label: string, value: string) => {
-      await act(async () => { input(label).props.onChange({ target: { value } }); });
-    };
-    const select = async (value: string) => {
-      await act(async () => { panel().findByType('select').props.onChange({ target: { value } }); });
-    };
-    try {
-      await mount();
-      await click('配置站点请求头');
-      expect(input('请求头 1').props.value).toBe('x-client');
-      expect(input('值 1').props.value).toBe('saved-a');
-      await click('添加请求头');
-      await change('请求头 2', 'X-Extra');
-      await change('值 2', 'draft-a');
-      await select('2');
-      expect(panel().findAllByType('input')).toHaveLength(0);
-      await click('添加请求头');
-      await change('请求头 1', 'x-client');
-      await change('值 1', 'saved-b');
-      await click('保存站点测试请求头');
-      expect(apiMock.saveModelProbeSiteConfig).toHaveBeenLastCalledWith(2, { probeHeaders: { 'x-client': 'saved-b' } });
-      await select('1');
-      expect(input('值 2').props.value).toBe('draft-a');
-      await click('添加请求头'); // Entirely blank rows are ignored.
-      await click('保存站点测试请求头');
-      expect(apiMock.saveModelProbeSiteConfig).toHaveBeenLastCalledWith(1, { probeHeaders: { 'x-client': 'saved-a', 'x-extra': 'draft-a' } });
-      await act(async () => { root.unmount(); });
-      apiMock.getModelProbeSites.mockResolvedValue({ sites: [
-        { id: 1, name: '站点 A', url: 'https://a.example.com', probeHeaders: { 'x-extra': 'draft-a' } },
-      ] });
-      await mount();
-      await click('配置站点请求头');
-      expect(input('值 1').props.value).toBe('draft-a');
-      await click('删除');
-      await click('保存站点测试请求头');
-      expect(apiMock.saveModelProbeSiteConfig).toHaveBeenLastCalledWith(1, { probeHeaders: {} });
-    } finally {
-      root?.unmount();
-    }
-  });
-
-  it.each([
-    ['X-Client', 'duplicate'], ['bad name', 'value'], ['', 'orphan-value'], ['x-test', 'value\ninvalid'],
-  ])('rejects invalid or duplicate header rows before saving: %s', async (name, value) => {
-    let root!: ReactTestRenderer;
-    try {
-      await act(async () => { root = create(<MemoryRouter><ToastProvider><Settings /></ToastProvider></MemoryRouter>); });
-      await flushMicrotasks();
-      const panel = root.root.find((node) => node.props['data-settings-card'] === 'model-probe-headers');
-      const button = (text: string) => panel.findAllByType('button').find((node) => collectText(node) === text)!;
-      await act(async () => { await button('配置站点请求头').props.onClick(); });
-      await act(async () => { button('添加请求头').props.onClick(); });
-      await act(async () => { panel.find((node) => node.type === 'input' && node.props['aria-label'] === '请求头 2').props.onChange({ target: { value: name } }); });
-      await act(async () => { panel.find((node) => node.type === 'input' && node.props['aria-label'] === '值 2').props.onChange({ target: { value } }); });
-      await act(async () => { await button('保存站点测试请求头').props.onClick(); });
-      expect(apiMock.saveModelProbeSiteConfig).not.toHaveBeenCalled();
-    } finally { root?.unmount(); }
   });
 
   it('requires the exact confirmation text before enabling model availability probing', async () => {
@@ -177,6 +102,10 @@ describe('Settings model availability probe confirmation', () => {
         node.type === 'div'
         && node.props['data-settings-card'] === 'model-availability-probe'
       ));
+      expect(root.root.findAll((node) => node.props['data-settings-card'] === 'model-probe-headers')).toHaveLength(0);
+      expect(collectText(root.root)).not.toContain('配置站点请求头');
+      expect(collectText(root.root)).not.toContain('添加请求头');
+      expect(apiMock.getModelProbeSites).not.toHaveBeenCalled();
       expect(collectText(probeCard)).toContain('已关闭');
       expect(collectText(probeCard)).toContain('高风险操作');
 
