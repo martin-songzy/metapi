@@ -522,7 +522,8 @@ describe('ModelProbe balance completion', () => {
       expect(collectText(findByTestId(root.root, 'model-probe-balance-summary'))).toContain('已刷新 1');
       const result = collectText(findByTestId(root.root, 'model-probe-result-row-1'));
       expect(result).toContain('0.00');
-      expect(result).toContain('本次刷新');
+      expect(result).not.toContain('本次刷新');
+      expect(result).not.toContain('（未刷新）');
       expect(result).not.toContain('999');
     } finally { root.unmount(); }
   });

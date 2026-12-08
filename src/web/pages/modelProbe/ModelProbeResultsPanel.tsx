@@ -287,7 +287,7 @@ export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, 
     const amount = refreshed ? refresh.balance : row.balance;
     return (
       <span title={refresh?.reason || (refreshed ? `本次刷新：${refresh.refreshedAt || ''}` : '未在本次刷新，金额为历史记录')}>
-        {formatBalance(amount)} <small>{refreshed ? '本次刷新' : refresh ? '未刷新 · 历史金额' : '历史金额'}</small>
+        {formatBalance(amount)}{!refreshed && <small>（未刷新）</small>}
       </span>
     );
   };

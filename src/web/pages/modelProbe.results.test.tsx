@@ -1277,9 +1277,9 @@ describe('ModelProbe balance provenance', () => {
     try {
       const text = collectText(root.root);
       expect(text).toContain('0.00');
-      expect(text).toContain('本次刷新');
+      expect(text).not.toContain('本次刷新');
       expect(text).toContain('12.00');
-      expect(text).toContain('未刷新 · 历史金额');
+      expect(text).toContain('（未刷新）');
       expect(text).toContain('55.00');
       expect(text).not.toContain('12.50');
       expect(text).toContain('gpt-4o');

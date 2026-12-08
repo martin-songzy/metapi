@@ -7,7 +7,7 @@
 - 余额结果专项检查：`node --test integrations/telegram-bot-workflow.balance-check.mjs`
 - 推送到 n8n：`node integrations/deploy-telegram-bot-workflow.mjs`
 
-探测完成前，MetAPI 会刷新本次实际检测账号的余额。Telegram 结果中的金额会标明“本次刷新”；刷新失败或不支持刷新时，显示“未刷新 · 历史金额”，模型检测结果仍会保留。启动探测后仍通过 `/status` 查询结果，余额刷新期间任务保持运行状态。
+探测完成前，MetAPI 会刷新本次实际检测账号的余额。Telegram 结果直接显示刷新后的金额；刷新失败或不支持刷新时，金额旁标注“（未刷新）”，模型检测结果仍会保留。启动探测后仍通过 `/status` 查询结果，余额刷新期间任务保持运行状态。
 
 已部署的机器人需要同时更新 MetAPI 和 n8n 工作流。可将新版 `integrations/telegram-bot-workflow.json` 的“格式化结果”节点脚本同步到现有工作流，保留实例自己的凭据和配置后保存、发布。
 
