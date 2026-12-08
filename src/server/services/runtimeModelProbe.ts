@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { loadModelProbeHeaders } from './modelProbeHeadersService.js';
 import { readSiteCustomHeaders } from './siteCustomHeaders.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
@@ -276,6 +277,7 @@ export async function probeRuntimeModel(input: {
     }
 
     const probeHeaders = await loadModelProbeHeaders(input.site.id);
+    const probeSessionId = randomUUID();
     const probeSite = Object.keys(probeHeaders).length > 0 ? {
       ...input.site,
       customHeaders: JSON.stringify({ ...readSiteCustomHeaders(input.site.customHeaders), ...probeHeaders }),
@@ -342,10 +344,9 @@ export async function probeRuntimeModel(input: {
             input.account,
           );
           const probeUserAgent = input.userAgent?.trim();
-          if (!probeUserAgent) return init;
-
           const headers = new Headers(init.headers as HeadersInit | undefined);
-          headers.set('user-agent', probeUserAgent);
+          if (probeUserAgent) headers.set('user-agent', probeUserAgent);
+          if (request.endpoint === 'responses') headers.set('session-id', probeSessionId);
           return { ...init, headers };
         },
       })

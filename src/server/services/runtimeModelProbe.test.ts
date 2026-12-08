@@ -466,6 +466,36 @@ describe('probeRuntimeModel', () => {
     });
   });
 
+  it('adds a fresh Responses session id without affecting chat probes', async () => {
+    const capturedHeaders: Headers[] = [];
+    resolveUpstreamEndpointCandidatesMock.mockResolvedValueOnce(['responses']).mockResolvedValueOnce(['chat']);
+    withSiteRecordProxyRequestInitMock.mockImplementation(async (_probeSite, init) => init);
+    dispatchRuntimeRequestMock.mockImplementation(async (input: {
+      buildInit: (requestUrl: string, request: Record<string, unknown>) => Promise<RequestInit>;
+      request: Record<string, unknown>;
+      targetUrl?: string;
+    }) => {
+      const init = await input.buildInit(
+        input.targetUrl || 'https://probe.example.com/v1/responses',
+        input.request,
+      );
+      capturedHeaders.push(new Headers(init.headers));
+      return new Response(JSON.stringify({
+        output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }],
+      }), { status: 200 });
+    });
+
+    const { probeRuntimeModel } = await import('./runtimeModelProbe.js');
+    await probeRuntimeModel({ site, account, modelName: 'gpt-5.4', timeoutMs: 100 });
+    await probeRuntimeModel({ site, account, modelName: 'gpt-5.4', timeoutMs: 100 });
+
+    expect(capturedHeaders[0]?.get('session-id')).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    );
+    expect(capturedHeaders[1]?.get('session-id')).toBeNull();
+    expect(capturedHeaders[0]?.get('session-id')).not.toBe(capturedHeaders[1]?.get('session-id'));
+  });
+
   it('does not report an endpoint when request building throws', async () => {
     resolveUpstreamEndpointCandidatesMock.mockResolvedValue(['chat']);
     buildUpstreamEndpointRequestMock.mockImplementation(() => {
