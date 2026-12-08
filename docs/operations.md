@@ -140,6 +140,12 @@ npm run dev
 
 ## 健康检查
 
+### 受限 Codex 中转站的模型探测
+
+如果上游返回 `403` 以及 `This account only allows Codex official clients`，先在 **模型可用性 → 设置 → 站点探测设置** 中将该站点的接口类型设为 **Responses**，并配置上游要求的 User-Agent 与额外请求头。
+
+Metapi 会为每次 Responses 探测自动生成一次性的 `session-id`，用于匹配 Codex 官方客户端的会话请求特征。不要在站点请求头中填写固定的 `session-id`。如果使用“自动”接口类型，首个候选接口返回普通 403 后，探测可能不会继续尝试其他接口。
+
 ### 手动检查
 
 ```bash
