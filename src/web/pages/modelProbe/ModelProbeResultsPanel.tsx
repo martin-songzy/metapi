@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   api,
   type ModelProbeKeyResult,
+  type ModelProbeBalanceRefresh,
   type ModelProbeKeyResultStatus,
   type ModelProbeResult,
   type ModelProbeResultSortBy,
@@ -149,6 +150,7 @@ function writeColumnLayout(layout: ColumnLayout): void {
 }
 
 type ModelProbeResultsPanelProps = {
+  balanceRefresh?: ModelProbeBalanceRefresh;
   sites: ModelProbeSite[];
   isMobile: boolean;
   /** Bumped by the run panel when a sweep finishes, so the table reloads itself. */
@@ -275,7 +277,20 @@ function formatCheckedAt(value: string | null): string {
   return parsed.toLocaleString();
 }
 
-export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, onResultsCleared }: ModelProbeResultsPanelProps) {
+export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, onResultsCleared, balanceRefresh }: ModelProbeResultsPanelProps) {
+  const balancesByAccount = useMemo(() => new Map(
+    balanceRefresh?.accounts.map((entry) => [entry.accountId, entry]),
+  ), [balanceRefresh]);
+  const renderBalance = (row: ModelProbeResult) => {
+    const refresh = row.accountId == null ? undefined : balancesByAccount.get(row.accountId);
+    const refreshed = refresh?.status === 'refreshed';
+    const amount = refreshed ? refresh.balance : row.balance;
+    return (
+      <span title={refresh?.reason || (refreshed ? `本次刷新：${refresh.refreshedAt || ''}` : '未在本次刷新，金额为历史记录')}>
+        {formatBalance(amount)} <small>{refreshed ? '本次刷新' : refresh ? '未刷新 · 历史金额' : '历史金额'}</small>
+      </span>
+    );
+  };
   const toast = useToast();
   const [modelDraft, setModelDraft] = useState('');
   const [query, setQuery] = useState<ModelProbeResultsQuery>({
@@ -646,7 +661,7 @@ export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, 
         >
           <div data-testid={`model-probe-result-row-${row.id}`}>
             <MobileField label="账号" value={formatText(row.accountUsername)} />
-            <MobileField label="余额" value={formatBalance(row.balance)} />
+            <MobileField label="余额" value={renderBalance(row)} />
             <MobileField label="响应" value={formatLatency(row.latencyMs)} />
             <MobileField label="接口" value={formatText(row.endpointUsed)} stacked />
             <MobileField label="探测时间" value={formatCheckedAt(row.checkedAt)} />
@@ -684,7 +699,7 @@ export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, 
       case 'latency':
         return formatLatency(row.latencyMs);
       case 'balance':
-        return formatBalance(row.balance);
+        return renderBalance(row);
       case 'endpoint':
         return <span style={{ fontSize: 12, wordBreak: 'break-all' }}>{formatText(row.endpointUsed)}</span>;
       case 'checkedAt':

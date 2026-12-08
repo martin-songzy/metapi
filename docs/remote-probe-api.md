@@ -104,6 +104,10 @@ curl -H "Authorization: Bearer your-token" \
 **行为说明**：
 - **小范围探测**（≤50 个目标）：同步等待完成，直接返回结果
 - **大范围探测**（>50 个目标）：异步执行，返回 `taskId` 用于轮询
+- 模型请求结束后，会对本次实际探测的账号逐一刷新余额，同一账号的多个模型或 Key 只刷新一次。余额刷新结束后，任务才进入完成状态。
+- `balanceRefresh.accounts[]` 记录每个账号本次刷新的结果：`refreshed` 表示成功，`failed` 表示失败，`skipped` 表示连接不支持刷新或站点已禁用。余额刷新失败不影响已完成的模型检测结果。
+- 每条刷新记录包含 `accountId`、`siteId`、`status`、`balance`、`refreshedAt`、`reason`；只有 `refreshed` 的 `balance` 是本次刷新的金额，`0` 也是有效余额。
+- 完成响应的 `available[]` 增加 `accountId`、`balanceRefreshStatus`、`balanceRefreshedAt`、`balanceRefreshReason`。成功时 `balance` 使用本次任务保存的金额；失败、跳过或没有本次刷新记录时，金额仅供历史参考。同步 `/run` 和异步 `/status` 使用相同规则，查询状态不会再次刷新余额。
 
 #### 请求体
 

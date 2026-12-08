@@ -1085,7 +1085,20 @@ export type ModelProbeResultsResponse = {
 };
 
 /** `BackgroundTask.result` for a finished sweep. */
+export type ModelProbeBalanceRefresh = {
+  accounts: Array<{
+    accountId: number;
+    siteId: number;
+    status: 'refreshed' | 'failed' | 'skipped';
+    balance: number | null;
+    refreshedAt: string | null;
+    reason: string | null;
+  }>;
+};
+
 export type ModelProbeRunSummary = {
+  /** Optional for older servers and tasks created before this contract. */
+  balanceRefresh?: ModelProbeBalanceRefresh;
   siteCount: number;
   probed: number;
   supported: number;

@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+const workflow = JSON.parse(readFileSync(new URL('./telegram-bot-workflow.json', import.meta.url), 'utf8'));
+const code = workflow.nodes.find((node) => node.name === '格式化结果').parameters.jsCode;
+const format = new Function('$', code);
+function render(payload) {
+  return format((name) => {
+    if (name === '预处理') return { first: () => ({ json: { chatId: 1, callbackQueryId: 'callback' } }) };
+    if (name === '发起探测') return { first: () => ({ json: payload }) };
+    throw new Error('inactive branch');
+  }).map((item) => item.json.html);
+}
+const entry = (overrides = {}) => ({ accountId: 1, siteId: 1, status: 'refreshed', balance: 0, refreshedAt: '2026-08-21T00:00:00Z', reason: null, ...overrides });
+const model = (overrides = {}) => ({ siteId: 1, siteName: 'A<&>', accountId: 1, modelName: 'gpt<&>', latencyMs: 10, balance: 999, ...overrides });
+const completed = (accounts, available) => ({ status: 'completed', taskId: 'test', summary: { totalProbed: available.length, supported: available.length }, balanceRefresh: { accounts }, available });
+
+test('uses the current task snapshot including zero, with HTML escaping', () => {
+  const html = render(completed([entry()], [model()])).join('');
+  assert.match(html, /\$0\.00（本次刷新）/);
+  assert.doesNotMatch(html, /999/);
+  assert.match(html, /A&lt;&amp;&gt;/);
+  assert.match(html, /gpt&lt;&amp;&gt;/);
+});
+
+test('labels failed, skipped and non-task accounts as historical without losing models', () => {
+  const html = render(completed([
+    entry({ status: 'failed', balance: null }),
+    entry({ accountId: 2, status: 'skipped', balance: null }),
+  ], [model(), model({ accountId: 2, modelName: 'skip-model', balance: 12 }), model({ accountId: 3, modelName: 'old-model', balance: 15 })])).join('');
+  assert.match(html, /2 个账号余额未刷新/);
+  assert.match(html, /模型检测结果已保留/);
+  assert.match(html, /\$999\.00（未刷新 · 历史金额）/);
+  assert.match(html, /\$12\.00（未刷新 · 历史金额）/);
+  assert.match(html, /\$15\.00（未刷新 · 历史金额）/);
+  assert.match(html, /skip-model/);
+  assert.match(html, /old-model/);
+});
+
+test('warns about balance failures before the no-supported-model return', () => {
+  const html = render(completed([entry({ status: 'failed', balance: null })], [])).join('');
+  assert.match(html, /余额未刷新/);
+  assert.match(html, /历史金额/);
+  assert.match(html, /没有可用模型/);
+  assert.match(render(completed([], [])).join(''), /没有账号余额刷新记录/);
+});
+
+test('keeps account balance labels on later pages and separates same-name sites', () => {
+  const accounts = [];
+  const models = [];
+  for (let i = 1; i <= 30; i++) {
+    accounts.push(entry({ accountId: i, siteId: i, status: i === 1 ? 'refreshed' : 'failed' }));
+    models.push(model({ accountId: i, siteId: i, modelName: 'gpt-'.repeat(35) + i, balance: i }));
+  }
+  const pages = render(completed(accounts, models));
+  assert.ok(pages.length > 1);
+  assert.match(pages[0], /29 个账号余额未刷新/);
+  assert.match(pages.at(-1), /历史金额/);
+  assert.match(pages.join(''), /账号 30/);
+});
+
+test('preserves asynchronous start feedback', () => {
+  const html = render({ status: 'running', taskId: 'task<&>' }).join('');
+  assert.match(html, /探测已启动/);
+  assert.match(html, /task&lt;&amp;&gt;/);
+  assert.doesNotMatch(html, /探测完成/);
+});

@@ -5,6 +5,7 @@ import { act, create, type ReactTestInstance } from 'react-test-renderer';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import ModelProbe from './ModelProbe.js';
+import ModelProbeResultsPanel from './modelProbe/ModelProbeResultsPanel.js';
 
 const { apiMock, isMobileMock } = vi.hoisted(() => ({
   apiMock: {
@@ -1255,3 +1256,33 @@ describe('ModelProbe per-key results', () => {
 
 
 
+
+
+describe('ModelProbe balance provenance', () => {
+  it.each([false, true])('shows snapshot zero and historical amounts with the same meaning on mobile=%s', async (isMobile) => {
+    const unrefreshed = { ...SUPPORTED_ROW, id: 2, accountId: 22, balance: 12 };
+    const old = { ...SUPPORTED_ROW, id: 3, accountId: 33, balance: 55 };
+    apiMock.getModelProbeResults.mockResolvedValue(resultsResponse([SUPPORTED_ROW, unrefreshed, old]));
+    let root!: WebTestRenderer;
+    await act(async () => {
+      root = create(<ToastProvider><ModelProbeResultsPanel
+        sites={SITES} isMobile={isMobile} refreshToken={1}
+        balanceRefresh={{ accounts: [
+          { accountId: 21, siteId: 4, status: 'refreshed', balance: 0, refreshedAt: '2026-08-21T00:00:00Z', reason: null },
+          { accountId: 22, siteId: 4, status: 'failed', balance: null, refreshedAt: null, reason: '刷新失败' },
+        ] }}
+      /></ToastProvider>);
+    });
+    await flushMicrotasks();
+    try {
+      const text = collectText(root.root);
+      expect(text).toContain('0.00');
+      expect(text).toContain('本次刷新');
+      expect(text).toContain('12.00');
+      expect(text).toContain('未刷新 · 历史金额');
+      expect(text).toContain('55.00');
+      expect(text).not.toContain('12.50');
+      expect(text).toContain('gpt-4o');
+    } finally { root.unmount(); }
+  });
+});

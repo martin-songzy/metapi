@@ -5,6 +5,8 @@ import {
   previewActiveModelProbe,
   queueActiveModelProbe,
   type ModelProbeResultView,
+  type ModelProbeRunSummary,
+  type ModelProbeBalanceRefresh,
 } from './modelProbeRunService.js';
 
 /**
@@ -52,6 +54,10 @@ export type RemoteProbeRunInput = {
 };
 
 export type RemoteProbeAvailableResult = {
+  accountId: number | null;
+  balanceRefreshStatus: 'refreshed' | 'failed' | 'skipped' | null;
+  balanceRefreshedAt: string | null;
+  balanceRefreshReason: string | null;
   siteId: number;
   siteName: string;
   modelName: string;
@@ -75,6 +81,7 @@ export type RemoteProbeRunResult = {
   status: 'completed' | 'running';
   taskId: string;
   summary?: RemoteProbeSummary;
+  balanceRefresh?: ModelProbeBalanceRefresh;
   available?: RemoteProbeAvailableResult[];
   message?: string;
 };
@@ -88,6 +95,7 @@ export type RemoteProbeStatusResult = {
     total: number;
   };
   summary?: RemoteProbeSummary;
+  balanceRefresh?: ModelProbeBalanceRefresh;
   available?: RemoteProbeAvailableResult[];
 };
 
@@ -138,7 +146,7 @@ function rememberTaskScope(taskId: string, siteIds: number[] | undefined) {
   for (const existingId of taskScopeByTaskId.keys()) {
     if (!getBackgroundTask(existingId)) taskScopeByTaskId.delete(existingId);
   }
-  if (siteIds && siteIds.length > 0) {
+  if (siteIds) {
     taskScopeByTaskId.set(taskId, siteIds);
   }
 }
@@ -168,6 +176,7 @@ function getTaskScope(taskId: string): number[] | undefined {
  * this — doing so would only reorder within a page and interleave sites.
  */
 async function listAllResultsForScope(siteIds?: number[]): Promise<ModelProbeResultView[]> {
+  if (siteIds?.length === 0) return [];
   const items: ModelProbeResultView[] = [];
   const pageSize = 500;
   let offset = 0;
@@ -260,8 +269,8 @@ export async function runRemoteProbe(input: RemoteProbeRunInput): Promise<Remote
       return {
         status: 'completed',
         taskId: task.id,
+        ...buildCompletedResults(currentTask, items),
         summary: buildScopeSummary(items, durationMs),
-        available: sortBySiteThenModel(filterAvailableResults(items)).map(toRemoteProbeResult),
       };
     }
 
@@ -306,8 +315,8 @@ export async function getRemoteProbeStatus(taskId?: string): Promise<RemoteProbe
     return {
       status: 'completed',
       taskId: task.id,
+      ...buildCompletedResults(task, items),
       summary: buildScopeSummary(items),
-      available: sortBySiteThenModel(filterAvailableResults(items)).map(toRemoteProbeResult),
     };
   }
 
@@ -351,13 +360,31 @@ function filterAvailableResults(items: ModelProbeResultView[]): ModelProbeResult
   return items.filter((item) => item.status === 'supported');
 }
 
-function toRemoteProbeResult(item: ModelProbeResultView): RemoteProbeAvailableResult {
+function buildCompletedResults(task: BackgroundTask, items: ModelProbeResultView[]) {
+  const balanceRefresh = (task.result as ModelProbeRunSummary | null)?.balanceRefresh;
+  const byAccount = new Map(balanceRefresh?.accounts.map((entry) => [entry.accountId, entry]));
   return {
+    balanceRefresh,
+    available: sortBySiteThenModel(filterAvailableResults(items)).map((item) => (
+      toRemoteProbeResult(item, item.accountId == null ? undefined : byAccount.get(item.accountId))
+    )),
+  };
+}
+
+function toRemoteProbeResult(
+  item: ModelProbeResultView,
+  refresh?: ModelProbeBalanceRefresh['accounts'][number],
+): RemoteProbeAvailableResult {
+  return {
+    accountId: item.accountId,
+    balanceRefreshStatus: refresh?.status ?? null,
+    balanceRefreshedAt: refresh?.refreshedAt ?? null,
+    balanceRefreshReason: refresh?.reason ?? null,
     siteId: item.siteId,
     siteName: item.siteName,
     modelName: item.modelName,
     latencyMs: item.latencyMs,
-    balance: item.balance,
+    balance: refresh?.status === 'refreshed' ? refresh.balance : item.balance,
     keyName: item.tokenName || '主 Key',
     isPrimary: item.isPrimary,
     checkedAt: item.checkedAt,

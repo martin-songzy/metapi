@@ -19,6 +19,7 @@ import { and, eq } from 'drizzle-orm';
 
 const discoverModelsForActiveProbeMock = vi.fn();
 const probeRuntimeModelMock = vi.fn();
+const refreshBalanceMock = vi.fn();
 const rebuildTokenRoutesFromAvailabilityMock = vi.fn();
 const dbWriteMock = vi.fn();
 /**
@@ -97,6 +98,10 @@ vi.mock('./modelProbeDiscoveryService.js', async () => {
     ),
   };
 });
+
+vi.mock('./balanceService.js', () => ({
+  refreshBalance: (...args: unknown[]) => refreshBalanceMock(...args),
+}));
 
 vi.mock('./runtimeModelProbe.js', () => ({
   probeRuntimeModel: (...args: unknown[]) => probeRuntimeModelMock(...args),
@@ -262,6 +267,8 @@ describe('modelProbeRunService', () => {
   beforeEach(async () => {
     discoverModelsForActiveProbeMock.mockReset();
     probeRuntimeModelMock.mockReset();
+    refreshBalanceMock.mockReset();
+    refreshBalanceMock.mockResolvedValue({ balance: 10, used: 0, quota: 10 });
     rebuildTokenRoutesFromAvailabilityMock.mockReset();
     rebuildTokenRoutesFromAvailabilityMock.mockResolvedValue(undefined);
     requireSiteApiBaseUrlMock.mockReset();
@@ -412,6 +419,99 @@ describe('modelProbeRunService', () => {
     const finished = await waitForBackgroundTaskCompletion(queued.task.id);
     return { queued, finished, logs: getBackgroundTask(queued.task.id)?.logs ?? [] };
   }
+
+  describe('post-probe balance refresh', () => {
+    it('deduplicates keys and models, starts after all probes, and waits before completing (zero is valid)', async () => {
+      const { site, account } = await seedSite();
+      await setInterest(['^gpt-']);
+      primeDiscovery([{ site, account, models: ['gpt-a', 'gpt-b'] }]);
+      await seedToken(account.id, 'extra');
+      fetchTokenAccessibleModelsMock.mockResolvedValue(['gpt-a', 'gpt-b']);
+      probeRuntimeModelMock.mockResolvedValue(probeResult());
+      let release!: (value: unknown) => void;
+      refreshBalanceMock.mockImplementation(() => {
+        expect(probeRuntimeModelMock).toHaveBeenCalledTimes(4);
+        return new Promise((resolve) => { release = resolve; });
+      });
+      const { task } = service.queueActiveModelProbe();
+      await vi.waitFor(() => expect(refreshBalanceMock).toHaveBeenCalledTimes(1));
+      expect(getBackgroundTask(task.id)?.status).toBe('running');
+      expect(await db.select().from(schema.modelProbeKeyResults).all()).toHaveLength(4);
+      release({ balance: 0 });
+      const finished = await waitForBackgroundTaskCompletion(task.id);
+      expect(finished?.status).toBe('succeeded');
+      expect(refreshBalanceMock).toHaveBeenCalledWith(account.id);
+      expect(finished?.result).toMatchObject({
+        probed: 4,
+        balanceRefresh: { accounts: [{ accountId: account.id, siteId: site.id, status: 'refreshed', balance: 0, refreshedAt: expect.any(String), reason: null }] },
+      });
+    });
+
+    it('keeps model results and continues other accounts after an upstream balance error without exposing its secrets', async () => {
+      const first = await seedSite({ name: 'one' });
+      const second = await seedSite({ name: 'two' });
+      await setInterest(['^gpt-']);
+      primeDiscovery([first, second].map(({ site, account }) => ({ site, account, models: ['gpt-a'] })));
+      probeRuntimeModelMock.mockResolvedValue(probeResult());
+      refreshBalanceMock.mockImplementation(async (id: number) => {
+        expect(probeRuntimeModelMock).toHaveBeenCalledTimes(2);
+        if (id === first.account.id) throw new Error('upstream secret sk-do-not-leak');
+        return { balance: 8 };
+      });
+      const { finished, logs } = await runProbe();
+      expect(finished?.status).toBe('succeeded');
+      expect(finished?.result).toMatchObject({ supported: 2, balanceRefresh: { accounts: [
+        { accountId: first.account.id, status: 'failed', balance: null, reason: '余额刷新失败，显示历史金额' },
+        { accountId: second.account.id, status: 'refreshed', balance: 8 },
+      ] } });
+      expect(await db.select().from(schema.modelProbeResults).all()).toHaveLength(2);
+      expect(JSON.stringify([finished?.result, logs])).not.toContain('sk-do-not-leak');
+    });
+
+    it.each([
+      [null, 'failed'],
+      [{ skipped: true, reason: 'proxy_only', balance: 999 }, 'skipped'],
+      [{ skipped: true, reason: 'site_disabled', balance: 999 }, 'skipped'],
+    ])('does not claim a refreshed balance for %j', async (response, status) => {
+      const { site, account } = await seedSite();
+      await setInterest(['^gpt-']);
+      primeDiscovery([{ site, account, models: ['gpt-a'] }]);
+      probeRuntimeModelMock.mockResolvedValue(probeResult());
+      refreshBalanceMock.mockResolvedValue(response);
+      const { finished } = await runProbe();
+      expect(finished?.result).toMatchObject({ supported: 1, balanceRefresh: { accounts: [{
+        status, balance: null, refreshedAt: null, reason: expect.stringContaining('历史金额'),
+      }] } });
+    });
+
+    it('does not refresh during preview or an empty run', async () => {
+      const { site, account } = await seedSite();
+      await setInterest(['^missing$']);
+      primeDiscovery([{ site, account, models: ['gpt-a'] }]);
+      await service.previewActiveModelProbe();
+      const { finished } = await runProbe();
+      expect(refreshBalanceMock).not.toHaveBeenCalled();
+      expect(finished?.result).toMatchObject({ probed: 0, balanceRefresh: { accounts: [] } });
+    });
+
+    it('refreshes only accounts actually probed before cancellation', async () => {
+      const first = await seedSite({ name: 'one' });
+      const second = await seedSite({ name: 'two' });
+      await setInterest(['^gpt-'], { siteConcurrency: 1, modelConcurrency: 1 });
+      primeDiscovery([first, second].map(({ site, account }) => ({ site, account, models: ['gpt-a', 'gpt-b'] })));
+      let taskId = '';
+      probeRuntimeModelMock.mockImplementation(async () => {
+        service.requestActiveModelProbeCancellation(taskId);
+        return probeResult();
+      });
+      const { task } = service.queueActiveModelProbe();
+      taskId = task.id;
+      const finished = await waitForBackgroundTaskCompletion(task.id);
+      expect(finished?.result).toMatchObject({ cancelled: true, probed: 1, remaining: 3 });
+      expect(refreshBalanceMock).toHaveBeenCalledTimes(1);
+      expect(refreshBalanceMock).toHaveBeenCalledWith(first.account.id);
+    });
+  });
 
   describe('previewActiveModelProbe', () => {
     it('runs discovery plus the interest filter without any write or runtime probe', async () => {

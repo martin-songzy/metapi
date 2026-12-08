@@ -26,6 +26,7 @@ import {
   type ModelProbeLiveFailure,
   type ProbeKeySkipReason,
 } from './modelProbeDiscoveryService.js';
+import { refreshBalance } from './balanceService.js';
 import { chooseModelProbePrompt } from './modelProbePrompts.js';
 import { maskCredentialInText } from './modelProbeSecrets.js';
 import { probeRuntimeModel, type RuntimeModelProbeStatus } from './runtimeModelProbe.js';
@@ -302,7 +303,20 @@ export type ModelProbePreview = {
   exceedsRunLimit: boolean;
 };
 
+export type ModelProbeBalanceRefresh = {
+  accounts: Array<{
+    accountId: number;
+    siteId: number;
+    status: 'refreshed' | 'failed' | 'skipped';
+    /** Only a refreshed entry contains this run's balance snapshot (including zero). */
+    balance: number | null;
+    refreshedAt: string | null;
+    reason: string | null;
+  }>;
+};
+
 export type ModelProbeRunSummary = {
+  balanceRefresh: ModelProbeBalanceRefresh;
   siteCount: number;
   probed: number;
   supported: number;
@@ -1252,6 +1266,40 @@ async function runActiveModelProbe(
     log(`${unsupported.length} 个模型在取消前判定为 unsupported，但本次已取消，不会同步到路由`);
   }
 
+  // Wait until every model request has settled so its cost can be included.
+  // Deduplicate actual probes, never discovery-only or cancelled targets.
+  const balanceRefresh: ModelProbeBalanceRefresh = { accounts: [] };
+  const probedAccounts = new Map(probeOutcomes.map(({ account }) => [account.id, account]));
+  if (probedAccounts.size > 0) log(`模型探测已结束，正在刷新 ${probedAccounts.size} 个账号的余额`);
+  for (const account of probedAccounts.values()) {
+    const entry: ModelProbeBalanceRefresh['accounts'][number] = {
+      accountId: account.id,
+      siteId: account.siteId,
+      status: 'failed',
+      balance: null,
+      refreshedAt: null,
+      reason: '余额刷新失败，显示历史金额',
+    };
+    try {
+      const result = await refreshBalance(account.id);
+      if (result && 'skipped' in result && result.skipped) {
+        entry.status = 'skipped';
+        entry.reason = result.reason === 'proxy_only'
+          ? '该连接不支持刷新余额，显示历史金额'
+          : '站点已禁用，余额未刷新，显示历史金额';
+      } else if (result && Number.isFinite(result.balance)) {
+        entry.status = 'refreshed';
+        entry.balance = result.balance;
+        entry.refreshedAt = new Date().toISOString();
+        entry.reason = null;
+      }
+    } catch {
+      // Upstream errors can include credentials; expose only our own safe prose.
+    }
+    balanceRefresh.accounts.push(entry);
+    log(`账号 ${account.id}：${entry.status === 'refreshed' ? '余额已刷新' : entry.reason}`);
+  }
+
   log(
     (cancelled ? '已取消：' : '完成：')
     + `探测 ${probeOutcomes.length} 个模型`
@@ -1277,6 +1325,7 @@ async function runActiveModelProbe(
 
   return {
     siteCount: outcomes.length,
+    balanceRefresh,
     probed: probeOutcomes.length,
     ...counts,
     disabled: sync.disabled,

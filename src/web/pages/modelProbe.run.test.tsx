@@ -492,6 +492,60 @@ function queued(overrides: Record<string, unknown> = {}) {
   };
 }
 
+describe('ModelProbe balance completion', () => {
+  it('does not announce completion while balances are pending, then reloads results and displays the task snapshot', async () => {
+    const row = {
+      id: 1, siteId: 4, siteName: '站点甲', accountId: 21, accountUsername: 'ops', balance: 999,
+      tokenId: 0, tokenName: '', isPrimary: true, modelName: 'gpt-4o', status: 'supported',
+      latencyMs: 10, httpStatus: 200, failureKind: null, reason: null, endpointUsed: 'chat',
+      promptUsed: 'hi', userAgentUsed: '', checkedAt: '2026-08-21T00:00:00Z',
+    };
+    apiMock.getModelProbeResults.mockResolvedValue({
+      success: true, items: [row], total: 1, query: { sortBy: 'checkedAt', order: 'desc', limit: 50, offset: 0 },
+    });
+    apiMock.runModelProbe.mockResolvedValue(queued());
+    apiMock.getModelProbeTask.mockResolvedValue({ success: true, task: buildTask({ message: '模型探测结束，正在刷新余额' }) });
+    const root = await renderPage();
+    try {
+      await click(findByTestId(root.root, 'model-probe-run-button'));
+      const calls = apiMock.getModelProbeResults.mock.calls.length;
+      await advanceMs(1000);
+      expect(queryByTestId(root.root, 'model-probe-task-summary')).toBeNull();
+      expect(apiMock.getModelProbeResults).toHaveBeenCalledTimes(calls);
+      apiMock.getModelProbeTask.mockResolvedValue({ success: true, task: buildTask({
+        status: 'succeeded', result: buildSummary({ balanceRefresh: { accounts: [
+          { accountId: 21, siteId: 4, status: 'refreshed', balance: 0, refreshedAt: '2026-08-21T00:01:00Z', reason: null },
+        ] } }),
+      }) });
+      await advanceMs(1000);
+      expect(apiMock.getModelProbeResults.mock.calls.length).toBeGreaterThan(calls);
+      expect(collectText(findByTestId(root.root, 'model-probe-balance-summary'))).toContain('已刷新 1');
+      const result = collectText(findByTestId(root.root, 'model-probe-result-row-1'));
+      expect(result).toContain('0.00');
+      expect(result).toContain('本次刷新');
+      expect(result).not.toContain('999');
+    } finally { root.unmount(); }
+  });
+
+  it.each(['failed', 'skipped'])('keeps model counters and warns on %s balances, including when no models are supported', async (status) => {
+    apiMock.runModelProbe.mockResolvedValue(queued());
+    apiMock.getModelProbeTask.mockResolvedValue({ success: true, task: buildTask({
+      status: 'succeeded', result: buildSummary({ supported: 0, balanceRefresh: { accounts: [
+        { accountId: 21, siteId: 4, status, balance: null, refreshedAt: null, reason: '余额未刷新，显示历史金额' },
+      ] } }),
+    }) });
+    const root = await renderPage();
+    try {
+      await click(findByTestId(root.root, 'model-probe-run-button'));
+      expect(queryByTestId(root.root, 'model-probe-task-summary')).not.toBeNull();
+      const warning = collectText(findByTestId(root.root, 'model-probe-balance-summary'));
+      expect(warning).toContain('余额未刷新');
+      expect(warning).toContain('历史金额');
+      expect(warning).toContain('模型检测结果已保留');
+    } finally { root.unmount(); }
+  });
+});
+
 describe('ModelProbe task progress', () => {
   it('polls about every second while running and stops once the task is terminal', async () => {
     apiMock.runModelProbe.mockResolvedValue(queued());

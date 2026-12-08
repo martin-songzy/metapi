@@ -33,7 +33,7 @@ type ModelProbeRunPanelProps = {
   sites: ModelProbeSite[];
   isMobile: boolean;
   /** Called once a sweep reaches a terminal state so the results table can reload. */
-  onRunFinished: () => void;
+  onRunFinished: (summary: ModelProbeTask['result']) => void;
 };
 
 const hintStyle: React.CSSProperties = {
@@ -339,7 +339,9 @@ export default function ModelProbeRunPanel({ sites, isMobile, onRunFinished }: M
     } else {
       toast.success(`探测结束：${finished.result.probed} 个模型已探测`);
     }
-    onRunFinished();
+    const staleBalances = finished.result?.balanceRefresh?.accounts.filter((entry) => entry.status !== 'refreshed') ?? [];
+    if (staleBalances.length > 0) toast.info(`${staleBalances.length} 个账号余额未刷新，金额为历史记录；模型检测结果已保留`);
+    onRunFinished(finished.result);
   }, [onRunFinished, toast]);
 
   /**
@@ -823,6 +825,24 @@ export default function ModelProbeRunPanel({ sites, isMobile, onRunFinished }: M
           {renderCounter('标记不可用', summary.disabled)}
           {renderCounter('同步路由', summary.routingSynced ? '是' : '否')}
         </div>
+
+        {summary.balanceRefresh && (
+          <div
+            className={`alert alert-${summary.balanceRefresh.accounts.some((entry) => entry.status !== 'refreshed') ? 'warning' : 'info'}`}
+            data-testid="model-probe-balance-summary"
+          >
+            {summary.balanceRefresh.accounts.length === 0 ? '本次没有实际探测账号，未刷新余额' : (
+              <>
+                <div>本次余额已刷新 {summary.balanceRefresh.accounts.filter((entry) => entry.status === 'refreshed').length} 个账号</div>
+                {summary.balanceRefresh.accounts.filter((entry) => entry.status !== 'refreshed').map((entry) => (
+                  <div key={entry.accountId}>
+                    账号 {entry.accountId}：{entry.reason || '余额未刷新，显示历史金额'}；模型检测结果已保留
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        )}
 
         {renderSummaryDetails(summary.invalidPatterns, summary.skippedSites)}
       </div>
