@@ -107,6 +107,12 @@ describe('model probe API routes', () => {
       apiKey: 'site-api-key-should-never-be-served',
     }).returning({ id: schema.sites.id }).get();
     siteId = inserted.id;
+    await db.insert(schema.accounts).values({
+      siteId,
+      username: 'probe-account',
+      accessToken: '',
+      apiToken: 'probe-account-key',
+    }).run();
 
     previewActiveModelProbeMock.mockReset();
     queueActiveModelProbeMock.mockReset();
@@ -258,6 +264,12 @@ describe('model probe API routes', () => {
       const other = await db.insert(schema.sites).values({
         name: 'other', url: 'https://other.example.com', platform: 'new-api',
       }).returning({ id: schema.sites.id }).get();
+      await db.insert(schema.accounts).values({
+        siteId: other.id,
+        username: 'other-account',
+        accessToken: '',
+        apiToken: 'other-account-key',
+      }).run();
       const saved = await app.inject({ method: 'PUT', url: `/api/model-probe/sites/${siteId}`,
         payload: { probeHeaders: { 'X-Probe-Client': 'client-a' } } });
       expect(saved.statusCode).toBe(200);
@@ -286,7 +298,24 @@ describe('model probe API routes', () => {
       const service = await import('../../services/modelProbeHeadersService.js');
       expect(await service.loadModelProbeHeaders(siteId)).toEqual({});
     });
-    it('lists sites with their probe profile and never leaks the site api key', async () => {
+    it('lists only sites represented in the Complete Account or Direct Key tabs', async () => {
+      const orphan = await db.insert(schema.sites).values({
+        name: '未连接旧站点',
+        url: 'https://orphan.example.com',
+        platform: 'new-api',
+        apiKey: 'orphan-site-key',
+      }).returning({ id: schema.sites.id }).get();
+      const response = await app.inject({ method: 'GET', url: '/api/model-probe/sites' });
+
+      expect(response.statusCode).toBe(200);
+      const body = response.json() as { success: boolean; sites: Array<{ id: number; name: string }> };
+      expect(body.success).toBe(true);
+      expect(body.sites.map((site) => site.id)).toEqual([siteId]);
+      expect(body.sites.map((site) => site.name)).not.toContain('未连接旧站点');
+      expect(body.sites.map((site) => site.id)).not.toContain(orphan.id);
+    });
+
+    it('returns only sites with their probe profile and never leaks the site api key', async () => {
       const response = await app.inject({ method: 'GET', url: '/api/model-probe/sites' });
 
       expect(response.statusCode).toBe(200);

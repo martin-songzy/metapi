@@ -536,6 +536,61 @@ describe('modelProbeRunService', () => {
       expect(preview.sites.every((entry) => entry.source === 'live')).toBe(true);
     });
 
+    it('limits all and explicit previews to connected session and API-key sites', async () => {
+      const direct = await seedSite({ name: 'direct-key-site' });
+      const session = await seedSite({ name: 'complete-account-site' });
+      await db.update(schema.accounts).set({ status: 'disabled' })
+        .where(eq(schema.accounts.id, direct.account.id)).run();
+      await db.update(schema.accounts).set({
+        accessToken: 'session-cookie',
+        extraConfig: JSON.stringify({ credentialMode: 'session' }),
+      }).where(eq(schema.accounts.id, session.account.id)).run();
+      await db.insert(schema.accounts).values({
+        siteId: direct.site.id,
+        username: 'disabled-secondary-key',
+        accessToken: '',
+        apiToken: 'secondary-key',
+        status: 'disabled',
+      }).run();
+      const orphan = await db.insert(schema.sites).values({
+        name: 'orphan-site',
+        url: 'https://orphan.example.com',
+        platform: 'new-api',
+        status: 'active',
+        apiKey: 'orphan-site-key',
+      }).returning().get();
+      await setInterest(['^gpt-']);
+      primeDiscovery([
+        { site: direct.site, account: direct.account, models: ['gpt-direct'] },
+        { site: session.site, account: session.account, models: ['gpt-session'] },
+      ]);
+
+      const all = await service.previewActiveModelProbe();
+      expect(all.sites.map((entry) => entry.siteId)).toEqual([direct.site.id, session.site.id]);
+      expect(discoverModelsForActiveProbeMock).toHaveBeenCalledTimes(2);
+
+      const explicitOrphan = await service.previewActiveModelProbe({ siteIds: [orphan.id] });
+      expect(explicitOrphan.sites).toEqual([]);
+      expect(explicitOrphan.skipped).toEqual([expect.objectContaining({
+        siteId: orphan.id,
+        code: 'site_not_connected',
+      })]);
+      expect(discoverModelsForActiveProbeMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('has an empty global scope when no connection-management account remains', async () => {
+      const { account } = await seedSite({ name: 'site-without-connection' });
+      await db.delete(schema.accounts).where(eq(schema.accounts.id, account.id)).run();
+      await setInterest(['^gpt-']);
+      primeDiscovery([]);
+
+      const preview = await service.previewActiveModelProbe();
+
+      expect(preview.sites).toEqual([]);
+      expect(preview.totalModels).toBe(0);
+      expect(discoverModelsForActiveProbeMock).not.toHaveBeenCalled();
+    });
+
     it('returns zero targets when no interest pattern is configured', async () => {
       const { site, account } = await seedSite();
       await setInterest([]);
@@ -610,6 +665,25 @@ describe('modelProbeRunService', () => {
       expect(preview.skipped).toEqual([
         expect.objectContaining({ siteId: disabled.site.id, code: 'site_disabled' }),
       ]);
+    });
+
+    it('does not run discovery or model probes for an explicitly requested orphan site', async () => {
+      const orphan = await db.insert(schema.sites).values({
+        name: 'orphan-site',
+        url: 'https://orphan.example.com',
+        platform: 'new-api',
+        status: 'active',
+        apiKey: 'orphan-site-key',
+      }).returning().get();
+      await setInterest(['^gpt-']);
+      primeDiscovery([]);
+      probeRuntimeModelMock.mockResolvedValue(probeResult());
+
+      const { finished } = await runProbe({ siteIds: [orphan.id] });
+
+      expect(finished?.status).toBe('succeeded');
+      expect(discoverModelsForActiveProbeMock).not.toHaveBeenCalled();
+      expect(probeRuntimeModelMock).not.toHaveBeenCalled();
     });
 
     it('excludes sites opted out of model availability from previews, even when selected explicitly', async () => {
@@ -2078,6 +2152,31 @@ describe('modelProbeRunService', () => {
       expect(junkDropped.total).toBe(2);
       const allJunk = await service.listActiveModelProbeResults({ siteIds: [0, -5] });
       expect(allJunk.total).toBe(3);
+    });
+
+    it('hides historical rows whose site no longer has a connection-management account', async () => {
+      const { alpha, beta } = await seedResults();
+      const orphan = await db.insert(schema.sites).values({
+        name: 'orphan-site',
+        url: 'https://orphan.example.com',
+        platform: 'new-api',
+      }).returning().get();
+      await db.insert(schema.modelProbeKeyResults).values({
+        siteId: orphan.id,
+        accountId: beta.account.id,
+        tokenId: 0,
+        tokenName: '',
+        modelName: 'old-model',
+        status: 'supported',
+      }).run();
+
+      const all = await service.listActiveModelProbeResults({});
+      const onlyOrphan = await service.listActiveModelProbeResults({ siteId: orphan.id });
+
+      expect(all.total).toBe(3);
+      expect(all.items.some((item) => item.siteId === orphan.id)).toBe(false);
+      expect(onlyOrphan).toEqual({ items: [], total: 0 });
+      expect(alpha.site.id).not.toBe(orphan.id);
     });
 
     it('sorts by latency, balance and checkedAt in both directions', async () => {

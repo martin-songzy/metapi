@@ -9,7 +9,9 @@
 
 探测完成前，MetAPI 会刷新本次实际检测账号的余额。结果按站点展示，站点名后不再附加“/ 账号 xxxx”；刷新成功直接显示金额，刷新失败或不支持刷新时，金额旁只标注“（未刷新）”，模型检测结果仍会保留。启动探测后仍通过 `/status` 查询结果，余额刷新期间任务保持运行状态。
 
-已部署的机器人需要同时更新 MetAPI 和 n8n 工作流。可将新版 `integrations/telegram-bot-workflow.json` 的“格式化结果”节点脚本同步到现有工作流，保留实例自己的凭据和配置后保存、发布。
+所有探测入口共用连接管理范围：站点必须至少关联一个账户，出现在 **连接管理 → 完整账号** 或 **连接管理 → 直连 Key** 中。Telegram 的 `/probe`（包括 `/probe`、`/probe all` 和 `/Probe`）只会覆盖这两类标签页当前站点的并集；`/target` 与 `/targets` 每次都会刷新同一站点列表。旧面板即使仍带有已移出范围的站点 ID，服务端也会跳过，不会向该站点发起请求。
+
+已部署的机器人需要同时更新 MetAPI 和 n8n 工作流。可将新版 `integrations/telegram-bot-workflow.json` 中的相关 Code 节点同步到现有工作流，保留实例自己的凭据和配置后保存、发布。
 
 ## 前置条件
 
@@ -64,8 +66,9 @@ Telegram 的 `/` 菜单不走 n8n，要用 Bot API 设一次：
 $token = '<Bot Token>'
 $body = @{
   commands = @(
-    @{ command = 'targets'; description = '选择要探测的站点' },
-    @{ command = 'probe';   description = '探测站点，用法: /probe all 或 /probe 站点ID' },
+    @{ command = 'targets'; description = '选择当前连接管理中的探测站点' },
+    @{ command = 'target';  description = '刷新并选择当前连接管理中的探测站点' },
+    @{ command = 'probe';   description = '探测连接管理范围内的站点，用法: /probe all 或 /probe 站点ID' },
     @{ command = 'reprobe'; description = '重跑上一次的站点范围' },
     @{ command = 'status';  description = '查看最近一次探测结果' },
     @{ command = 'help';    description = '显示帮助信息' }
@@ -81,9 +84,9 @@ Invoke-RestMethod -Uri "https://api.telegram.org/bot$token/setMyCommands" `
 
 | 命令 | 作用 |
 |------|------|
-| `/targets` | 打开站点多选面板 |
-| `/probe all` | 探测所有站点 |
-| `/probe 180001,180002` | 探测指定站点 |
+| `/target`、`/targets` | 刷新并打开连接管理站点多选面板 |
+| `/probe`、`/probe all` | 探测连接管理范围内的全部可探测站点 |
+| `/probe 180001,180002` | 探测连接管理范围内的指定站点 |
 | `/reprobe` | 重跑上一次的站点范围 |
 | `/status` | 最近一次结果 |
 | `/status <taskId>` | 指定任务 |
@@ -91,7 +94,7 @@ Invoke-RestMethod -Uri "https://api.telegram.org/bot$token/setMyCommands" `
 
 ## 命令说明
 
-### `/targets` —— 站点多选面板
+### `/target`、`/targets` —— 站点多选面板
 
 发一条消息，里面是内联键盘：每行 3 个站点按钮，底部两行操作按钮。
 
@@ -115,7 +118,7 @@ Invoke-RestMethod -Uri "https://api.telegram.org/bot$token/setMyCommands" `
 - 操作按钮两两一行——一行塞 4 个在手机上会被压成看不清的小字
 - **每次点击只回一个瞬时提示**（如 `➕ seekai · 已选 2 个`），不重绘键盘——重绘要等一次 `editMessageText` 往返，点起来很卡
 
-**站点列表是长期缓存的**，面板顶部标着缓存时间。站点集合变动很慢，按时间过期只会让你白等一次冷启动，所以只有点「🔄 刷新」才重拉。
+**每次发送 `/target`、`/targets` 或点击「🔄 刷新」都会重新读取当前站点范围**，移出连接管理的站点不会继续从旧缓存显示。接口成功返回空列表时会清空旧缓存；接口失败时显示错误和刷新按钮，不沿用可能已经失效的旧站点。
 
 ### `/probe` —— 探测
 
@@ -247,7 +250,7 @@ node integrations/deploy-telegram-bot-workflow.mjs
 
 模拟测试直接 `new Function('$input', '$', '$getWorkflowStaticData', ...)` 跑 `jsCode`，覆盖：点击切换、全选/清空、全名还原、名字含冒号、旧键盘向后兼容、缓存命中/未命中/强制刷新、按钮布局与截断、缓存时间显示、提前应答与连线顺序、`/reprobe` 的范围记录与回放。
 
-> ⚠️ `simulate.mjs` 尾部还残留一段读 `渲染键盘` / `准备兜底文本` 的旧用例，那两个节点早已被 `准备面板` / `发送结果` 取代，所以脚本会以 `Cannot read properties of undefined` 报错退出。真正的断言全在那之前，看到 `❌` 才算失败；清尾巴是另一件事，别误以为本次改动打破了它。
+`simulate.mjs` 与 `render.test.mjs` 均使用当前 `准备面板` 节点的固定槽位输出作为断言；任一用例失败时脚本以非零状态退出。
 
 > ⚠️ 在 n8n 编辑器里打开工作流并保存，会用编辑器里的版本覆盖线上版本。改之前先确认编辑器里没有未保存的改动。
 

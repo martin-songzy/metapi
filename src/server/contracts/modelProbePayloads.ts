@@ -121,10 +121,12 @@ export const MAX_MODEL_PROBE_SITE_IDS = 200;
  * `{ siteIds }` and nothing else, and a payload field the service cannot honour
  * would be silently ignored.
  *
- * Omitting `siteIds` means "every active site". An explicitly supplied list must
- * name at least one site: collapsing `[]` to "all sites" would turn a UI where
- * the operator deselected everything into a full sweep against real quota. Ids
- * are deduped and sorted so the same scope always produces the same dedupe key.
+ * Omitting `siteIds` means every site represented by at least one Complete Account or
+ * Direct Key connection, subject to the normal active-site and probe-enabled checks.
+ * An explicitly supplied list must name at least one site: collapsing `[]` to "all
+ * sites" would turn a UI where the operator deselected everything into a full sweep
+ * against real quota. Ids are deduped and sorted so the same scope always produces
+ * the same dedupe key.
  */
 const siteIdsSchema = z.array(siteIdSchema)
   .min(1)

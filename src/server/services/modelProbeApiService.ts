@@ -1,6 +1,7 @@
-import { asc, desc, eq } from 'drizzle-orm';
+import { asc, desc, eq, inArray } from 'drizzle-orm';
 
 import { loadModelProbeHeaders, saveModelProbeHeaders } from './modelProbeHeadersService.js';
+import { listConnectionManagementSiteIds } from './connectionManagementSiteScopeService.js';
 
 import { db, schema } from '../db/index.js';
 import { normalizeModelProbeEndpointType } from '../../shared/modelProbeEndpointTypes.js';
@@ -559,8 +560,12 @@ function toSiteView(row: {
 
 /** Same order the sites page and the sweep use, so row N means the same site everywhere. */
 export async function listModelProbeSites(): Promise<ModelProbeSiteView[]> {
+  const connectedSiteIds = await listConnectionManagementSiteIds();
+  if (connectedSiteIds.length === 0) return [];
+
   const rows = await db.select(siteViewColumns)
     .from(schema.sites)
+    .where(inArray(schema.sites.id, connectedSiteIds))
     .orderBy(
       desc(schema.sites.isPinned),
       asc(schema.sites.sortOrder),

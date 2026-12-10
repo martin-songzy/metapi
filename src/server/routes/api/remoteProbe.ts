@@ -50,7 +50,8 @@ export async function remoteProbeRoutes(app: FastifyInstance) {
    * Returns available sites and models for probe target selection.
    *
    * Query params:
-   * - siteIds: comma-separated site IDs (optional, defaults to all active sites)
+   * - siteIds: comma-separated connected site IDs (optional; defaults to the sites
+   *   represented in Connection Management's Complete Account and Direct Key tabs)
    * - summary: 'true' (default) returns counts only, 'false' includes model lists
    */
   app.get<{ Querystring: Record<string, unknown> }>(

@@ -373,6 +373,8 @@ export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, 
 
   const resetColumnLayout = () => persistLayout(defaultColumnLayout());
 
+  const siteScopeKey = sites.map((site) => site.id).sort((left, right) => left - right).join(',');
+
   /**
    * `cancelled` is the repo's standard stale-response guard (see `TokensPanel`,
    * `Models`, `ModelProbeRunPanel`). Without it a slow earlier request can land
@@ -380,6 +382,9 @@ export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, 
    * the sort button rendered as active and with the applied-filter echo.
    */
   useEffect(() => {
+    // The effect below clears a removed site's filter while preserving the others.
+    // Wait for that update instead of issuing a stale site-specific query.
+    if (query.siteId !== undefined && !sites.some((site) => site.id === query.siteId)) return;
     let cancelled = false;
     setLoading(true);
 
@@ -411,7 +416,19 @@ export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, 
 
     void load();
     return () => { cancelled = true; };
-  }, [query, refreshToken, toast]);
+  }, [query, refreshToken, siteScopeKey, toast]);
+
+  useEffect(() => {
+    const selectedSiteId = query.siteId;
+    if (selectedSiteId === undefined || sites.some((site) => site.id === selectedSiteId)) return;
+
+    setQuery((current) => {
+      if (current.siteId !== selectedSiteId) return current;
+      const next = { ...current, offset: 0 };
+      delete next.siteId;
+      return next;
+    });
+  }, [query.siteId, sites]);
 
   /** Any filter or sort change resets paging: page 3 of the old filter is meaningless. */
   const applyQuery = (patch: Partial<ModelProbeResultsQuery>) => {

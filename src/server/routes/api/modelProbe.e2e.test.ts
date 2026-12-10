@@ -149,10 +149,12 @@ async function bootServer(): Promise<ServerBundle> {
   const configModule = await import('../../config.js');
   const modelProbeRoutesModule = await import('./modelProbe.js');
   const taskRoutesModule = await import('./tasks.js');
+  const remoteProbeRoutesModule = await import('./remoteProbe.js');
   const tasks = await import('../../services/backgroundTaskService.js');
 
   const app = Fastify();
   await app.register(modelProbeRoutesModule.modelProbeRoutes);
+  await app.register(remoteProbeRoutesModule.remoteProbeRoutes);
   await app.register(taskRoutesModule.taskRoutes);
   await app.listen({ port: 0, host: '127.0.0.1' });
   const address = app.server.address() as AddressInfo;
@@ -206,12 +208,14 @@ describe('active model probe end to end', () => {
     name: string;
     probeEndpointType?: string;
     probeUserAgent?: string;
+    apiKey?: string;
   }): Promise<number> {
     const inserted = await server.db.insert(server.schema.sites).values({
       name: input.name,
       url: siteUrlFor(input.slug),
       platform: 'openai',
       status: 'active',
+      apiKey: input.apiKey,
       ...(input.probeEndpointType !== undefined ? { probeEndpointType: input.probeEndpointType } : {}),
       ...(input.probeUserAgent !== undefined ? { probeUserAgent: input.probeUserAgent } : {}),
     }).returning({ id: server.schema.sites.id }).get();
@@ -222,13 +226,14 @@ describe('active model probe end to end', () => {
     siteId: number,
     // `balance` is nullable in the schema and null is a real production state (an
     // unknown balance), so the null case has to be expressible here.
-    input?: { balance?: number | null; username?: string },
+    input?: { balance?: number | null; username?: string; accessToken?: string; extraConfig?: string },
   ): Promise<number> {
     const inserted = await server.db.insert(server.schema.accounts).values({
       siteId,
       username: input?.username ?? 'probe-account',
-      accessToken: '',
+      accessToken: input?.accessToken ?? '',
       apiToken: PROBE_CREDENTIAL,
+      extraConfig: input?.extraConfig,
       balance: input?.balance === undefined ? 0 : input.balance,
       status: 'active',
     }).returning({ id: server.schema.accounts.id }).get();
@@ -313,6 +318,50 @@ describe('active model probe end to end', () => {
       if (dataDir) rmSync(dataDir, { recursive: true, force: true });
     } catch {}
   });
+
+  it('uses the connected-site union for web lists, Telegram targets and a full remote run', async () => {
+    const directId = await insertSite({ slug: 'direct', name: 'direct-key-site', probeEndpointType: 'chat' });
+    const sessionId = await insertSite({ slug: 'session', name: 'complete-account-site', probeEndpointType: 'chat' });
+    const orphanId = await insertSite({ slug: 'orphan', name: 'orphan-site', apiKey: PROBE_CREDENTIAL });
+    await insertAccount(directId);
+    await insertAccount(directId, { username: 'second-direct-key' });
+    await insertAccount(sessionId, {
+      accessToken: 'session-cookie',
+      extraConfig: JSON.stringify({ credentialMode: 'session' }),
+    });
+    upstreamModels = ['gpt-scope'];
+    await putConfig({ interestPatterns: ['^gpt-scope$'], timeoutMs: 10_000, syncToRouting: false });
+
+    const webSites = await api('GET', '/api/model-probe/sites');
+    expect(webSites.status).toBe(200);
+    expect(webSites.payload.sites.map((site: { id: number }) => site.id)).toEqual([directId, sessionId]);
+
+    const targets = await api('GET', '/api/remote-probe/targets?summary=false');
+    expect(targets.status).toBe(200);
+    expect(targets.payload.sites.map((site: { siteId: number }) => site.siteId)).toEqual([directId, sessionId]);
+    expect(upstreamRequests.some((request) => request.rawPath.includes('/site-orphan'))).toBe(false);
+
+    upstreamRequests = [];
+    const hiddenTarget = await api('GET', `/api/remote-probe/targets?siteIds=${orphanId}`);
+    expect(hiddenTarget.status).toBe(200);
+    expect(hiddenTarget.payload.sites).toEqual([]);
+    expect(upstreamRequests).toEqual([]);
+
+    const run = await api('POST', '/api/remote-probe/run', { siteIds: 'all', timeout: 10_000 });
+    expect(run.status).toBe(200);
+    expect(run.payload.status).toBe('completed');
+    expect(probePosts().length).toBeGreaterThan(0);
+    expect(upstreamRequests.some((request) => request.rawPath.includes('/site-orphan'))).toBe(false);
+    expect(new Set(run.payload.available.map((item: { siteId: number }) => item.siteId)))
+      .toEqual(new Set([directId, sessionId]));
+
+    upstreamRequests = [];
+    const hiddenRun = await api('POST', '/api/remote-probe/run', { siteIds: [orphanId], timeout: 10_000 });
+    expect(hiddenRun.status).toBe(200);
+    expect(hiddenRun.payload.status).toBe('completed');
+    expect(hiddenRun.payload.available).toEqual([]);
+    expect(upstreamRequests).toEqual([]);
+  }, 60_000);
 
   // Property 1.
   it('keeps the global probe config across a server restart', async () => {

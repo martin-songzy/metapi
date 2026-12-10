@@ -16,6 +16,13 @@ function runNode(name, { input, nodes, store }) {
 const TG = 'https://api.telegram.org/botX';
 const CHAT = 493325033;
 
+function panelSiteSlots(panel) {
+  return Array.from({ length: 30 }, (_, index) => ({
+    text: panel[`slot${index}text`],
+    callback_data: panel[`slot${index}data`],
+  })).filter((slot) => slot.text);
+}
+
 let fails = 0;
 const check = (label, cond, extra = '') => {
   console.log((cond ? '  ✅ ' : '  ❌ ') + label + (extra ? ' — ' + extra : ''));
@@ -256,99 +263,69 @@ console.log('=== /reprobe ===');
   check('重跑时 queryId 为空（不应答）', early[0].json.queryId === '');
 }
 
-// ============ 9. 渲染键盘：每行 3 个 + 截断 ============
-console.log('=== 渲染键盘：布局 ===');
+// ============ 9. 面板布局：固定槽位与完整站点名 ============
+console.log('=== 准备面板：布局 ===');
 {
-  const ctx = { tgBase: TG, chatId: CHAT, messageId: 77, callbackQueryId: 'cb1',
+  const ctx = { chatId: CHAT, messageId: 77, callbackQueryId: 'cb1',
     sites: [
-      { siteId: 1, siteName: 'seekai', label: 'seekai', on: true },
-      { siteId: 2, siteName: '咕咕嘎嘎公益站', label: '咕咕嘎嘎…', on: false },
-      { siteId: 3, siteName: 'Tom&Jerry公益站', label: 'Tom&Je…', on: true },
-      { siteId: 4, siteName: 'KAPI[国模]', label: 'KAPI[国…', on: false },
+      { siteId: 1, siteName: 'seekai', on: true },
+      { siteId: 2, siteName: '咕咕嘎嘎公益站', on: false },
+      { siteId: 3, siteName: 'Tom&Jerry公益站', on: true },
+      { siteId: 4, siteName: 'KAPI[国模]', on: false },
     ], ackText: 'x' };
-  const r = await runNode('渲染键盘', { input: ctx, nodes: { 预处理: ctx } });
-  const rows = r[0].json.body.reply_markup.inline_keyboard;
-  check('4 个站点 → 2 行（每行 3 个）', rows.length === 3, '共 ' + rows.length + ' 行（含操作行）');
-  check('第 1 行 3 个按钮', rows[0].length === 3);
-  check('第 2 行 1 个按钮', rows[1].length === 1);
-  check('操作行 3 个按钮', rows[2].length === 3);
-  check('操作行没有「生成命令」', !rows[2].some((b) => b.callback_data === 'gen'));
-  check('操作行有「刷新」', rows[2].some((b) => b.callback_data === 'refresh'));
-  check('按钮文字用 ✅/▫️ 无空格', rows[0][0].text === '✅seekai', rows[0][0].text);
-  check('callback_data 带全名', rows[0][1].callback_data === 't:2:咕咕嘎嘎公益站', rows[0][1].callback_data);
-  check('正文用全名', r[0].json.body.text.includes('seekai、Tom&Jerry公益站'), r[0].json.body.text.split('\n').at(-2));
-  console.log('  --- 正文 ---');
-  console.log(r[0].json.body.text.split('\n').map((l) => '  ' + l).join('\n'));
+  const r = await runNode('准备面板', { input: ctx, nodes: {} });
+  const panel = r[0].json;
+  const slots = panelSiteSlots(panel);
+  check('4 个站点保留为 4 个非空槽位', slots.length === 4);
+  check('按钮文字用 ✅/▫️ 无空格', slots[0].text === '✅seekai');
+  check('callback_data 带全名', slots[1].callback_data === 't:2:咕咕嘎嘎公益站');
+  check('正文用全名', panel.text.includes('seekai、Tom&Jerry公益站'));
+  check('操作槽位有全选与清空', panel.slot30data === 'all' && panel.slot31data === 'clr');
+  check('操作槽位有刷新与探测', panel.slot32data === 'refresh' && panel.slot33data === 'run');
+  check('保留原消息和回调 ID', panel.messageId === 77 && panel.queryId === 'cb1');
 }
 
 // ============ 10. 截断逻辑 ============
 console.log('=== 名字截断（上限 7）===');
 {
-  const ctx = { tgBase: TG, chatId: CHAT, messageId: 77,
+  const ctx = { chatId: CHAT, messageId: 77,
     sites: [
       { siteId: 1, siteName: '短名', on: false },
       { siteId: 2, siteName: '一二三四五六七', on: false },
       { siteId: 3, siteName: '一二三四五六七八', on: false },
-      { siteId: 4, siteName: 'a', on: false },
     ] };
-  const r = await runNode('渲染键盘', { input: ctx, nodes: { 预处理: ctx } });
-  const flat = r[0].json.body.reply_markup.inline_keyboard.flat();
-  check('2 字不变', flat[0].text === '▫️短名', flat[0].text);
-  check('7 字不变', flat[1].text === '▫️一二三四五六七', flat[1].text);
-  check('8 字 → 6 字+…', flat[2].text === '▫️一二三四五六…', flat[2].text);
-  check('全名仍在 callback_data', flat[2].callback_data === 't:3:一二三四五六七八');
+  const r = await runNode('准备面板', { input: ctx, nodes: {} });
+  const slots = panelSiteSlots(r[0].json);
+  check('2 字不变', slots[0].text === '▫️短名');
+  check('7 字不变', slots[1].text === '▫️一二三四五六七');
+  check('8 字 → 6 字+…', slots[2].text === '▫️一二三四五六…');
+  check('全名仍在 callback_data', slots[2].callback_data === 't:3:一二三四五六七八');
 }
 
-// ============ 11. 缓存提示 ============
+// ============ 11. 旧面板缓存提示兼容 ============
 console.log('=== 缓存提示 ===');
 {
-  const ctx = { tgBase: TG, chatId: CHAT, messageId: 77, cached: true, cachedAt: Date.now(),
+  const ctx = { chatId: CHAT, messageId: 77, cached: true, cachedAt: Date.now(),
     sites: [{ siteId: 1, siteName: 'x', on: false }] };
-  const r = await runNode('渲染键盘', { input: ctx, nodes: { 预处理: ctx } });
-  check('当天缓存只显示时分', /缓存于 \d{2}:\d{2}/.test(r[0].json.body.text), r[0].json.body.text.split('\n')[0]);
-
-  const old = { ...ctx, cachedAt: Date.now() - 3 * 24 * 60 * 60 * 1000 };
-  const r2 = await runNode('渲染键盘', { input: old, nodes: { 预处理: old } });
-  check('跨天缓存带日期', /缓存于 \d+月\d+日 \d{2}:\d{2}/.test(r2[0].json.body.text), r2[0].json.body.text.split('\n')[0]);
+  const r = await runNode('准备面板', { input: ctx, nodes: {} });
+  check('当天缓存只显示时分', /缓存于 \d{2}:\d{2}/.test(r[0].json.text));
+  const r2 = await runNode('准备面板', {
+    input: { ...ctx, cachedAt: Date.now() - 3 * 24 * 60 * 60 * 1000 }, nodes: {},
+  });
+  check('跨天缓存带日期', /缓存于 \d+月\d+日 \d{2}:\d{2}/.test(r2[0].json.text));
 }
 
-// ============ 12. 兜底只发一次 ============
-console.log('=== 兜底判断 ===');
-{
-  const rich = { kind: 'rich', fallback: 'FB' };
-  const ok = await runNode('准备兜底文本', {
-    input: rich, nodes: { 发送富消息: { ok: true }, 预处理: { tgBase: TG, chatId: CHAT } },
-  });
-  check('富消息成功 → 不发兜底', ok.length === 0, 'length=' + ok.length);
-
-  const bad = await runNode('准备兜底文本', {
-    input: rich, nodes: { 发送富消息: { ok: false, description: 'Bad Request' }, 预处理: { tgBase: TG, chatId: CHAT } },
-  });
-  check('富消息失败 → 发兜底', bad.length === 1 && bad[0].json.body.text === 'FB');
-
-  const netErr = await runNode('准备兜底文本', {
-    input: rich, nodes: { 发送富消息: {}, 预处理: { tgBase: TG, chatId: CHAT } },
-  });
-  check('网络错误（无 ok）→ 发兜底', netErr.length === 1);
-
-  // 关键：ack item（kind='ack'）不该触发兜底
-  const ackItem = await runNode('准备兜底文本', {
-    input: { kind: 'ack', url: 'x' }, nodes: { 发送富消息: { ok: true }, 预处理: { tgBase: TG, chatId: CHAT } },
-  });
-  check('ack item 不触发兜底', ackItem.length === 0, 'length=' + ackItem.length);
-}
-
-// ============ 13. 格式化结果：仍产出 rich + ack 两个 item ============
+// ============ 12. 格式化结果不再重复应答已提前应答的回调 ============
 console.log('=== 格式化结果 ===');
 {
   const payload = { status: 'running', taskId: 't1' };
   const r = await runNode('格式化结果', {
     input: payload,
-    nodes: { 预处理: { tgBase: TG, chatId: CHAT, callbackQueryId: 'cb9' }, 发起探测: payload },
+    nodes: { 预处理: { chatId: CHAT, callbackQueryId: 'cb9' }, 发起探测: payload },
   });
-  check('第 1 个是 rich', r[0].json.kind === 'rich');
-  check('第 2 个是 ack', r[1]?.json.kind === 'ack');
-  check('总共 2 个 item', r.length === 2, 'length=' + r.length);
+  check('只输出一份结果', r.length === 1);
+  check('结果带异步启动提示', r[0].json.html.includes('探测已启动'));
+  check('结果发给原会话', r[0].json.chatId === CHAT);
 }
 
 console.log();

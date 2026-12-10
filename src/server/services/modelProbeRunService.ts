@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, sql, type Column, type SQL } from 'drizzle
 
 import { config } from '../config.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { listConnectionManagementSiteIds } from './connectionManagementSiteScopeService.js';
 import { normalizeModelProbeEndpointType } from '../../shared/modelProbeEndpointTypes.js';
 import {
   appendBackgroundTaskLog,
@@ -227,7 +228,7 @@ export const MODEL_PROBE_UPSTREAM_TEXT_FIELDS: readonly string[] = [
   'skippedSites.message',
 ];
 
-export type ModelProbeSkipCode = ModelProbeDiscoveryErrorCode | 'site_disabled' | 'site_probe_disabled' | 'discovery_failed';
+export type ModelProbeSkipCode = ModelProbeDiscoveryErrorCode | 'site_disabled' | 'site_probe_disabled' | 'site_not_connected' | 'discovery_failed';
 
 export type ModelProbeSkippedSite = {
   siteId: number;
@@ -590,11 +591,14 @@ async function resolveTargetSites(scope: ModelProbeScope): Promise<{
     )
     .all();
 
-  // Only `kind: 'all'` means "no filter". A scope carrying ids always filters,
-  // even if that leaves nothing — the union makes "selected nothing" and
-  // "selected everything" impossible to confuse.
+  // Only `kind: 'all'` means every site represented by a Complete Account or Direct
+  // Key connection. A scope carrying ids always narrows that set, even if nothing
+  // remains; this keeps "selected nothing" distinct from "selected everything".
+  const connectedSiteIds = new Set(await listConnectionManagementSiteIds());
   const requested = scope.kind === 'ids' ? new Set(scope.siteIds) : null;
-  const selected = requested ? rows.filter((row) => requested.has(row.id)) : rows;
+  const selected = rows.filter((row) => connectedSiteIds.has(row.id)
+    && (!requested || requested.has(row.id)));
+  const rowsById = new Map(rows.map((row) => [row.id, row]));
 
   const sites: SiteRow[] = [];
   const skipped: ModelProbeSkippedSite[] = [];
@@ -621,14 +625,17 @@ async function resolveTargetSites(scope: ModelProbeScope): Promise<{
   }
 
   if (scope.kind === 'ids') {
-    const found = new Set(selected.map((row) => row.id));
+    const selectedIds = new Set(selected.map((row) => row.id));
     for (const siteId of scope.siteIds) {
-      if (found.has(siteId)) continue;
+      if (selectedIds.has(siteId)) continue;
+      const row = rowsById.get(siteId);
       skipped.push({
         siteId,
-        siteName: `#${siteId}`,
-        code: 'site_not_found',
-        message: '站点不存在',
+        siteName: row?.name || `#${siteId}`,
+        code: row ? 'site_not_connected' : 'site_not_found',
+        message: row
+          ? '该站点未添加到连接管理的完整账号或直连 Key 中，已跳过探测'
+          : '站点不存在',
       });
     }
   }
@@ -1739,21 +1746,26 @@ export async function listActiveModelProbeResults(query: ModelProbeResultsQuery)
   items: ModelProbeResultView[];
   total: number;
 }> {
-  const conditions: SQL[] = [];
+  const connectedSiteIds = new Set(await listConnectionManagementSiteIds());
+  const requestedSiteIds = [...new Set((query.siteIds ?? []).filter((id) => Number.isInteger(id) && id > 0))];
+  const siteScope = requestedSiteIds.length > 0
+    ? [...connectedSiteIds].filter((siteId) => requestedSiteIds.includes(siteId))
+    : [...connectedSiteIds];
+  const requestedSiteId = Number.isInteger(query.siteId) && (query.siteId as number) > 0
+    ? query.siteId as number
+    : undefined;
+  if (siteScope.length === 0 || (requestedSiteId !== undefined && !connectedSiteIds.has(requestedSiteId))) {
+    return { items: [], total: 0 };
+  }
+
+  const conditions: SQL[] = [inArray(schema.modelProbeKeyResults.siteId, siteScope)];
   const model = String(query.model || '').trim().toLowerCase();
   if (model) {
     const likeTerm = `%${model}%`;
     conditions.push(sql<boolean>`lower(${schema.modelProbeKeyResults.modelName}) like ${likeTerm}`);
   }
-  if (Number.isInteger(query.siteId) && (query.siteId as number) > 0) {
-    conditions.push(eq(schema.modelProbeKeyResults.siteId, query.siteId as number));
-  }
-  // Same normalization contract as `listModelProbeKeyResultsForModels`: drop
-  // non-positive/non-integer ids, dedupe, and skip the filter entirely when
-  // nothing valid remains (an empty `inArray` is a SQL syntax error).
-  const scopedSiteIds = [...new Set((query.siteIds ?? []).filter((id) => Number.isInteger(id) && id > 0))];
-  if (scopedSiteIds.length > 0) {
-    conditions.push(inArray(schema.modelProbeKeyResults.siteId, scopedSiteIds));
+  if (requestedSiteId !== undefined) {
+    conditions.push(eq(schema.modelProbeKeyResults.siteId, requestedSiteId));
   }
   const status = String(query.status || '').trim();
   if (status) {
@@ -1777,8 +1789,9 @@ export async function listActiveModelProbeResults(query: ModelProbeResultsQuery)
   })
     .from(schema.modelProbeKeyResults)
     .innerJoin(schema.sites, eq(schema.modelProbeKeyResults.siteId, schema.sites.id))
-    // Left: the account row may have been deleted, and such a verdict must still be
-    // listable rather than vanishing from the page.
+    // Left: the account row may have been deleted while another connection still
+    // keeps this site in scope; otherwise the site's old results are intentionally
+    // hidden by the connection-site filter above.
     .leftJoin(schema.accounts, eq(schema.modelProbeKeyResults.accountId, schema.accounts.id));
   if (where) listQuery = listQuery.where(where) as typeof listQuery;
 

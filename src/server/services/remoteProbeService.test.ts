@@ -18,7 +18,7 @@ vi.mock('./modelProbeRunService.js', () => ({
   queueActiveModelProbe: mocks.queueActiveModelProbe,
 }));
 
-import { getRemoteProbeStatus, runRemoteProbe } from './remoteProbeService.js';
+import { getRemoteProbeStatus, getRemoteProbeTargets, runRemoteProbe } from './remoteProbeService.js';
 
 const balanceRefresh = { accounts: [
   { accountId: 11, siteId: 1, status: 'refreshed', balance: 0, refreshedAt: '2026-08-21T02:30:00Z', reason: null },
@@ -37,6 +37,30 @@ beforeEach(() => {
   mocks.queueActiveModelProbe.mockReturnValue({ task: { id: completed.id } });
   mocks.getBackgroundTask.mockReturnValue(completed);
   mocks.listActiveModelProbeResults.mockResolvedValue({ items: rows, total: rows.length });
+});
+
+describe('remote probe targets', () => {
+  it('returns sites from the scoped active-probe preview and passes explicit site selections through', async () => {
+    mocks.previewActiveModelProbe.mockResolvedValue({
+      sites: [{ siteId: 2, siteName: 'connected', models: ['gpt-a'] }],
+      totalModels: 1,
+    });
+
+    const all = await getRemoteProbeTargets({ includeModels: true });
+    expect(all.sites).toEqual([{
+      siteId: 2,
+      siteName: 'connected',
+      platform: '',
+      status: 'active',
+      modelCount: 1,
+      models: ['gpt-a'],
+    }]);
+    expect(all.summary.totalSites).toBe(1);
+    expect(mocks.previewActiveModelProbe).toHaveBeenCalledWith(undefined);
+
+    await getRemoteProbeTargets({ siteIds: [2], includeModels: false });
+    expect(mocks.previewActiveModelProbe).toHaveBeenLastCalledWith({ siteIds: [2] });
+  });
 });
 
 describe('remote probe balance snapshots', () => {

@@ -285,6 +285,45 @@ describe('ModelProbe results filtering', () => {
     }
   });
 
+  it('reloads unfiltered results when a site leaves the connection scope', async () => {
+    const root = await renderPage();
+    try {
+      const requestsBeforeRefresh = apiMock.getModelProbeResults.mock.calls.length;
+      apiMock.getModelProbeSites.mockResolvedValueOnce({ success: true, sites: [SITES[0]] });
+      apiMock.getModelProbeResults.mockResolvedValue(resultsResponse([SUPPORTED_ROW]));
+
+      await click(findByTestId(root.root, 'model-probe-refresh-button'));
+      await flushMicrotasks();
+
+      expect(apiMock.getModelProbeResults.mock.calls.length).toBeGreaterThan(requestsBeforeRefresh);
+      expect(lastResultsQuery().siteId).toBeUndefined();
+      expect(root.root.findAll((node) => node.props['data-testid'] === 'model-probe-result-row-2')).toHaveLength(0);
+      expect(collectText(findByTestId(root.root, 'model-probe-results-site'))).not.toContain('站点乙');
+    } finally {
+      root.unmount();
+    }
+  });
+
+  it('clears a result filter when the site disappears from the connection scope', async () => {
+    const root = await renderPage();
+    try {
+      await act(async () => {
+        pickSelectOption(root.root, 'model-probe-results-site', '站点乙').props.onClick();
+      });
+      await flushMicrotasks();
+      expect(lastResultsQuery()).toMatchObject({ siteId: 9 });
+
+      apiMock.getModelProbeSites.mockResolvedValueOnce({ success: true, sites: [SITES[0]] });
+      await click(findByTestId(root.root, 'model-probe-refresh-button'));
+      await flushMicrotasks();
+
+      expect(lastResultsQuery().siteId).toBeUndefined();
+      expect(lastResultsQuery()).toMatchObject({ sortBy: 'checkedAt', order: 'desc' });
+    } finally {
+      root.unmount();
+    }
+  });
+
   it('drops the site filter again when 全部站点 is chosen', async () => {
     const root = await renderPage();
     try {
