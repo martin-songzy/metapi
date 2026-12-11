@@ -67,6 +67,11 @@ describe('official llm upstream adapters', () => {
         return;
       }
 
+      if (req.url === '/gemini/v1beta/models?key=empty-key') {
+        res.end(JSON.stringify({ models: [] }));
+        return;
+      }
+
       if (req.url?.startsWith('/gemini/v1beta/models')) {
         const url = new URL(req.url, 'http://127.0.0.1');
         if (url.searchParams.get('key') !== 'gemini-key') {
@@ -137,6 +142,12 @@ describe('official llm upstream adapters', () => {
     const adapter = new GeminiAdapter();
     const models = await adapter.getModels(`${baseUrl}/gemini/v1beta`, 'gemini-key');
     expect(models).toEqual(['gemini-2.5-flash', 'gemini-2.5-pro']);
+  });
+
+  it('stops Gemini probe discovery on a valid empty native catalog', async () => {
+    const adapter = new GeminiAdapter();
+    await expect(adapter.getProbeModels(`${baseUrl}/gemini`, 'empty-key')).resolves.toEqual([]);
+    expect(requests.map(({ url }) => url)).toEqual(['/gemini/v1beta/models?key=empty-key']);
   });
 
   it('fetches models from gemini openai-compatible endpoint when configured', async () => {

@@ -1,12 +1,15 @@
 import { getBackgroundTask, listBackgroundTasks, type BackgroundTask } from './backgroundTaskService.js';
+import { listConnectionManagementSiteIds } from './connectionManagementSiteScopeService.js';
 import {
   ACTIVE_MODEL_PROBE_TASK_TYPE as PROBE_TASK_TYPE,
   listActiveModelProbeResults,
   previewActiveModelProbe,
   queueActiveModelProbe,
-  type ModelProbeResultView,
+  type ModelProbeRunResult,
   type ModelProbeRunSummary,
   type ModelProbeBalanceRefresh,
+  type ModelProbeSkippedKey,
+  type ModelProbeSkippedSite,
 } from './modelProbeRunService.js';
 
 /**
@@ -55,6 +58,8 @@ export type RemoteProbeRunInput = {
 
 export type RemoteProbeAvailableResult = {
   accountId: number | null;
+  balanceSourceAccountId?: number;
+  balanceSourceAccountUsername?: string | null;
   balanceRefreshStatus: 'refreshed' | 'failed' | 'skipped' | null;
   balanceRefreshedAt: string | null;
   balanceRefreshReason: string | null;
@@ -82,6 +87,8 @@ export type RemoteProbeRunResult = {
   taskId: string;
   summary?: RemoteProbeSummary;
   balanceRefresh?: ModelProbeBalanceRefresh;
+  skippedKeys?: ModelProbeSkippedKey[];
+  skippedSites?: Array<Pick<ModelProbeSkippedSite, 'siteId' | 'siteName' | 'code'>>;
   available?: RemoteProbeAvailableResult[];
   message?: string;
 };
@@ -96,6 +103,8 @@ export type RemoteProbeStatusResult = {
   };
   summary?: RemoteProbeSummary;
   balanceRefresh?: ModelProbeBalanceRefresh;
+  skippedKeys?: ModelProbeSkippedKey[];
+  skippedSites?: Array<Pick<ModelProbeSkippedSite, 'siteId' | 'siteName' | 'code'>>;
   available?: RemoteProbeAvailableResult[];
 };
 
@@ -175,9 +184,9 @@ function getTaskScope(taskId: string): number[] | undefined {
  * as a directory, not a leaderboard. Callers must NOT re-sort by latency after
  * this — doing so would only reorder within a page and interleave sites.
  */
-async function listAllResultsForScope(siteIds?: number[]): Promise<ModelProbeResultView[]> {
+async function listAllResultsForScope(siteIds?: number[]): Promise<ModelProbeRunResult[]> {
   if (siteIds?.length === 0) return [];
-  const items: ModelProbeResultView[] = [];
+  const items: ModelProbeRunResult[] = [];
   const pageSize = 500;
   let offset = 0;
   while (true) {
@@ -203,13 +212,21 @@ async function listAllResultsForScope(siteIds?: number[]): Promise<ModelProbeRes
  * row id). Re-sorting in memory makes the contract explicit and survives a
  * future change to the shared query's tiebreakers.
  */
-function sortBySiteThenModel(items: ModelProbeResultView[]): ModelProbeResultView[] {
+function sortBySiteThenModel(items: ModelProbeRunResult[]): ModelProbeRunResult[] {
   return [...items].sort((a, b) => (
     a.siteName.localeCompare(b.siteName) || a.modelName.localeCompare(b.modelName)
   ));
 }
 
-function buildScopeSummary(items: ModelProbeResultView[], durationMs?: number) {
+async function resolveCompletedResults(task: BackgroundTask, siteIds?: number[]): Promise<ModelProbeRunResult[]> {
+  const summary = task.result as ModelProbeRunSummary | null;
+  if (!Array.isArray(summary?.results)) return listAllResultsForScope(siteIds);
+  if (summary.results.length === 0) return [];
+  const connectedSites = new Set(await listConnectionManagementSiteIds());
+  return summary.results.filter((row) => connectedSites.has(row.siteId));
+}
+
+function buildScopeSummary(items: ModelProbeRunResult[], durationMs?: number) {
   return {
     totalProbed: items.length,
     supported: items.filter((r) => r.status === 'supported').length,
@@ -264,7 +281,7 @@ export async function runRemoteProbe(input: RemoteProbeRunInput): Promise<Remote
 
     if (currentTask.status === 'succeeded') {
       const durationMs = Date.now() - startTime;
-      const items = await listAllResultsForScope(scopeSiteIds);
+      const items = await resolveCompletedResults(currentTask, scopeSiteIds);
 
       return {
         status: 'completed',
@@ -310,7 +327,7 @@ export async function getRemoteProbeStatus(taskId?: string): Promise<RemoteProbe
 
   if (task.status === 'succeeded') {
     const scopeSiteIds = getTaskScope(task.id);
-    const items = await listAllResultsForScope(scopeSiteIds);
+    const items = await resolveCompletedResults(task, scopeSiteIds);
 
     return {
       status: 'completed',
@@ -356,23 +373,23 @@ export function findActiveProbeTask(): BackgroundTask | null {
   ) ?? null;
 }
 
-function filterAvailableResults(items: ModelProbeResultView[]): ModelProbeResultView[] {
-  return items.filter((item) => item.status === 'supported');
-}
-
-function buildCompletedResults(task: BackgroundTask, items: ModelProbeResultView[]) {
-  const balanceRefresh = (task.result as ModelProbeRunSummary | null)?.balanceRefresh;
+function buildCompletedResults(task: BackgroundTask, items: ModelProbeRunResult[]) {
+  const taskResult = task.result as ModelProbeRunSummary | null;
+  const balanceRefresh = taskResult?.balanceRefresh;
   const byAccount = new Map(balanceRefresh?.accounts.map((entry) => [entry.accountId, entry]));
+  const bySite = new Map(balanceRefresh?.accounts.filter((entry) => entry.siteRepresentative).map((entry) => [entry.siteId, entry]));
   return {
     balanceRefresh,
-    available: sortBySiteThenModel(filterAvailableResults(items)).map((item) => (
-      toRemoteProbeResult(item, item.accountId == null ? undefined : byAccount.get(item.accountId))
+    skippedKeys: taskResult?.skippedKeys,
+    skippedSites: taskResult?.skippedSites?.map(({ siteId, siteName, code }) => ({ siteId, siteName, code })),
+    available: sortBySiteThenModel(items.filter((item) => item.status === 'supported')).map((item) => (
+      toRemoteProbeResult(item, bySite.get(item.siteId) ?? byAccount.get(item.accountId ?? -1))
     )),
   };
 }
 
 function toRemoteProbeResult(
-  item: ModelProbeResultView,
+  item: ModelProbeRunResult,
   refresh?: ModelProbeBalanceRefresh['accounts'][number],
 ): RemoteProbeAvailableResult {
   return {
@@ -385,6 +402,9 @@ function toRemoteProbeResult(
     modelName: item.modelName,
     latencyMs: item.latencyMs,
     balance: refresh?.status === 'refreshed' ? refresh.balance : item.balance,
+    ...(refresh?.status === 'refreshed' && refresh.accountId !== item.accountId
+      ? { balanceSourceAccountId: refresh.accountId, balanceSourceAccountUsername: refresh.accountUsername }
+      : {}),
     keyName: item.tokenName || '主 Key',
     isPrimary: item.isPrimary,
     checkedAt: item.checkedAt,

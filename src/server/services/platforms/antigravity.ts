@@ -55,23 +55,29 @@ export class AntigravityAdapter extends BasePlatformAdapter {
     return { balance: 0, used: 0, quota: 0 };
   }
 
+  readonly preferNativeProbeModels = true;
+
+  async getProbeModels(baseUrl: string, accessToken: string): Promise<string[]> {
+    const payload = await this.fetchJson<{ models?: unknown }>(
+      `${normalizeBaseUrl(baseUrl || ANTIGRAVITY_UPSTREAM_BASE_URL)}/v1internal:fetchAvailableModels`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+          'User-Agent': ANTIGRAVITY_USER_AGENT,
+          'X-Goog-Api-Client': ANTIGRAVITY_GOOGLE_API_CLIENT,
+          'Client-Metadata': ANTIGRAVITY_CLIENT_METADATA,
+        },
+        body: JSON.stringify({}),
+      },
+    );
+    return extractAntigravityModelNames(payload);
+  }
+
   async getModels(baseUrl: string, accessToken: string): Promise<string[]> {
     try {
-      const payload = await this.fetchJson<{ models?: unknown }>(
-        `${normalizeBaseUrl(baseUrl || ANTIGRAVITY_UPSTREAM_BASE_URL)}/v1internal:fetchAvailableModels`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            Accept: 'application/json',
-            'User-Agent': ANTIGRAVITY_USER_AGENT,
-            'X-Goog-Api-Client': ANTIGRAVITY_GOOGLE_API_CLIENT,
-            'Client-Metadata': ANTIGRAVITY_CLIENT_METADATA,
-          },
-          body: JSON.stringify({}),
-        },
-      );
-      return extractAntigravityModelNames(payload);
+      return await this.getProbeModels(baseUrl, accessToken);
     } catch {
       return [];
     }

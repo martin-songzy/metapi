@@ -293,6 +293,21 @@ describe('siteProxy', () => {
     expect('dispatcher' in result).toBe(false);
   });
 
+  it('passes the adapter deadline to fetch and rejects subsequent requests in the expired context', async () => {
+    const { withAdapterRequestSignal, withSiteProxyRequestInit } = await import('./siteProxy.js');
+    const deadline = new AbortController();
+    const request = new AbortController();
+    const url = 'https://adapter-probe.example.com/v1/models';
+    await withAdapterRequestSignal(deadline.signal, async () => {
+      const init = await withSiteProxyRequestInit(url, { signal: request.signal });
+      expect(init.signal?.aborted).toBe(false);
+      deadline.abort(new Error('catalog deadline'));
+      expect(init.signal?.aborted).toBe(true);
+      await expect(withSiteProxyRequestInit(url)).rejects.toThrow('catalog deadline');
+    });
+    expect((await withSiteProxyRequestInit(url, { signal: request.signal })).signal).toBe(request.signal);
+  });
+
   it('withAccountProxyOverride sets ALS context for nested proxy calls', async () => {
     const { withAccountProxyOverride, withSiteProxyRequestInit } = await import('./siteProxy.js');
 

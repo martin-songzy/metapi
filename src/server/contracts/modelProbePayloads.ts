@@ -26,6 +26,7 @@ export const MAX_PROBE_USER_AGENT_LENGTH = 512;
 // once. The ceiling exists only to catch a typo like 5000.
 const probeSiteConcurrencySchema = z.number().int().min(1).max(50);
 const probeModelConcurrencySchema = z.number().int().min(1).max(8);
+const probeModelListTimeoutSecSchema = z.number().int().min(1).max(60);
 const probeTimeoutSchema = z.number().int().min(3000).max(60000);
 // Caps mirror `MODEL_PROBE_MIN/MAX_MAX_TOKENS` in the config service. Duplicated
 // rather than imported because that module touches the database and this one must
@@ -75,6 +76,7 @@ const modelProbeConfigPayloadSchema = z.object({
    * normalized record only ever stores the new keys.
    */
   concurrency: probeModelConcurrencySchema.optional(),
+  modelListTimeoutSec: probeModelListTimeoutSecSchema.optional(),
   timeoutMs: probeTimeoutSchema.optional(),
   maxTokens: probeMaxTokensSchema.optional(),
   syncToRouting: z.boolean().optional(),

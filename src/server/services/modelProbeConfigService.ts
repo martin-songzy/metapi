@@ -28,6 +28,7 @@ export type ModelProbeConfig = {
   siteConcurrency: number;
   /** How many MODELS within one site are probed at the same time. */
   modelConcurrency: number;
+  modelListTimeoutSec: number;
   timeoutMs: number;
   maxTokens: number;
   syncToRouting: boolean;
@@ -75,6 +76,8 @@ export const MODEL_PROBE_MIN_MODEL_CONCURRENCY = 1;
 export const MODEL_PROBE_MAX_MODEL_CONCURRENCY = 8;
 /** Deprecated alias of `MODEL_PROBE_MAX_MODEL_CONCURRENCY`, kept for imports. */
 export const MODEL_PROBE_MAX_CONCURRENCY = MODEL_PROBE_MAX_MODEL_CONCURRENCY;
+export const MODEL_PROBE_MIN_MODEL_LIST_TIMEOUT_SEC = 1;
+export const MODEL_PROBE_MAX_MODEL_LIST_TIMEOUT_SEC = 60;
 export const MODEL_PROBE_MIN_TIMEOUT_MS = 3_000;
 export const MODEL_PROBE_MAX_TIMEOUT_MS = 60_000;
 
@@ -168,6 +171,7 @@ export function getDefaultModelProbeConfig(): ModelProbeConfig {
     errorKeywords: [...DEFAULT_ERROR_KEYWORDS],
     siteConcurrency: MODEL_PROBE_DEFAULT_SITE_CONCURRENCY,
     modelConcurrency: 1,
+    modelListTimeoutSec: 10,
     timeoutMs: 15_000,
     maxTokens: MODEL_PROBE_DEFAULT_MAX_TOKENS,
     syncToRouting: false,
@@ -323,6 +327,12 @@ export function normalizeModelProbeConfig(input: unknown): ModelProbeConfig {
       MODEL_PROBE_MIN_MODEL_CONCURRENCY,
       MODEL_PROBE_MAX_MODEL_CONCURRENCY,
       defaults.modelConcurrency,
+    ),
+    modelListTimeoutSec: clampInteger(
+      record.modelListTimeoutSec,
+      MODEL_PROBE_MIN_MODEL_LIST_TIMEOUT_SEC,
+      MODEL_PROBE_MAX_MODEL_LIST_TIMEOUT_SEC,
+      defaults.modelListTimeoutSec,
     ),
     timeoutMs: clampInteger(
       record.timeoutMs,

@@ -318,6 +318,18 @@ describe('Sub2ApiAdapter', () => {
     expect(models).toEqual(['gemini-2.5-flash-lite', 'gemini-3-pro-preview']);
   });
 
+  it('stops probe discovery on a valid empty catalog without trying other endpoints', async () => {
+    const paths: Array<string | undefined> = [];
+    await startServer((req, res) => {
+      paths.push(req.url);
+      res.end(JSON.stringify({ data: req.url === '/v1/models' ? [] : [{ id: 'fallback-model' }] }));
+    });
+
+    await expect(adapter.getProbeModels(baseUrl, 'sk-probe')).resolves.toEqual([]);
+    expect(paths).toEqual(['/v1/models']);
+    await expect(adapter.getModels(baseUrl, 'sk-probe')).resolves.toEqual(['fallback-model']);
+  });
+
   it('uses the api/v1 model endpoint directly when the ai base already includes /api/v1', async () => {
     await startServer((req, res) => {
       if (req.url === '/api/v1/models') {

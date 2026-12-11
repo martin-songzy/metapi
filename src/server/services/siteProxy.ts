@@ -92,6 +92,11 @@ let siteProxyCache: {
 const dispatcherCache = new Map<string, Dispatcher>();
 
 const accountProxyOverride = new AsyncLocalStorage<string | null>();
+const adapterRequestSignal = new AsyncLocalStorage<AbortSignal>();
+
+export function withAdapterRequestSignal<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+  return adapterRequestSignal.run(signal, run);
+}
 
 /**
  * Pins one channel's proxy decision for the duration of `fn`, including the
@@ -500,9 +505,16 @@ export async function withSiteProxyRequestInit(
   requestUrl: string,
   options?: UndiciRequestInit,
 ): Promise<UndiciRequestInit> {
+  const deadlineSignal = adapterRequestSignal.getStore();
+  const signal = deadlineSignal && options?.signal
+    ? AbortSignal.any([deadlineSignal, options.signal])
+    : deadlineSignal ?? options?.signal;
+  signal?.throwIfAborted();
   const resolved = await resolveSiteRequestConfigByRequestUrl(requestUrl);
+  signal?.throwIfAborted();
   const nextOptions: UndiciRequestInit = {
-    ...(options || {}),
+    ...options,
+    ...(signal && { signal }),
   };
   const mergedHeaders = mergeHeadersWithSiteCustomHeaders(resolved.customHeaders, options?.headers);
   if (mergedHeaders) {

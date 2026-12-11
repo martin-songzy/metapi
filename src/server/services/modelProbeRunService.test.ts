@@ -440,7 +440,7 @@ describe('modelProbeRunService', () => {
       release({ balance: 0 });
       const finished = await waitForBackgroundTaskCompletion(task.id);
       expect(finished?.status).toBe('succeeded');
-      expect(refreshBalanceMock).toHaveBeenCalledWith(account.id);
+      expect(refreshBalanceMock).toHaveBeenCalledWith(account.id, { requireReportedBalance: true });
       expect(finished?.result).toMatchObject({
         probed: 4,
         balanceRefresh: { accounts: [{ accountId: account.id, siteId: site.id, status: 'refreshed', balance: 0, refreshedAt: expect.any(String), reason: null }] },
@@ -466,6 +466,50 @@ describe('modelProbeRunService', () => {
       ] } });
       expect(await db.select().from(schema.modelProbeResults).all()).toHaveLength(2);
       expect(JSON.stringify([finished?.result, logs])).not.toContain('sk-do-not-leak');
+    });
+
+    it('stops at the first reported site balance, keeping the source account', async () => {
+      const { site, account } = await seedSite();
+      const [fallback] = await db.insert(schema.accounts).values([
+        { siteId: site.id, username: 'budget', accessToken: 'fallback-session', sortOrder: 1 },
+        { siteId: site.id, username: 'unneeded', accessToken: 'third-session', sortOrder: 2 },
+      ]).returning().all();
+      await setInterest(['^gpt-']);
+      primeDiscovery([{ site, account, models: ['gpt-live'] }]);
+      probeRuntimeModelMock.mockResolvedValue(probeResult());
+      refreshBalanceMock.mockRejectedValueOnce(new Error('balance unavailable'));
+      refreshBalanceMock.mockResolvedValueOnce({ balance: 0 });
+
+      const { finished } = await runProbe();
+
+      expect(refreshBalanceMock.mock.calls.map(([id]) => id)).toEqual([account.id, fallback.id]);
+      expect(finished?.result).toMatchObject({
+        balanceRefresh: { accounts: [{ accountId: fallback.id, accountUsername: 'budget', siteId: site.id, balance: 0, status: 'refreshed' }] },
+        results: [{ siteId: site.id, accountId: account.id, modelName: 'gpt-live', status: 'supported' }],
+      });
+    });
+
+    it('can refresh balances for different sites at the same time', async () => {
+      const first = await seedSite({ name: 'one' });
+      const second = await seedSite({ name: 'two' });
+      await setInterest(['^gpt-'], { siteConcurrency: 2 });
+      primeDiscovery([first, second].map(({ site, account }) => ({ site, account, models: ['gpt-a'] })));
+      probeRuntimeModelMock.mockResolvedValue(probeResult());
+      let release!: (value: { balance: number }) => void;
+      const firstBalance = new Promise<{ balance: number }>((resolve) => { release = resolve; });
+      refreshBalanceMock.mockImplementation((id: number) => id === first.account.id ? firstBalance : Promise.resolve({ balance: 8 }));
+      const { task } = service.queueActiveModelProbe();
+      try {
+        await vi.waitFor(() => expect(refreshBalanceMock).toHaveBeenCalledTimes(2));
+        expect(getBackgroundTask(task.id)?.status).toBe('running');
+      } finally {
+        release({ balance: 0 });
+      }
+      const finished = await waitForBackgroundTaskCompletion(task.id);
+      expect(finished?.result).toMatchObject({ balanceRefresh: { accounts: [
+        { accountId: first.account.id, balance: 0 },
+        { accountId: second.account.id, balance: 8 },
+      ] } });
     });
 
     it.each([
@@ -509,7 +553,7 @@ describe('modelProbeRunService', () => {
       const finished = await waitForBackgroundTaskCompletion(task.id);
       expect(finished?.result).toMatchObject({ cancelled: true, probed: 1, remaining: 3 });
       expect(refreshBalanceMock).toHaveBeenCalledTimes(1);
-      expect(refreshBalanceMock).toHaveBeenCalledWith(first.account.id);
+      expect(refreshBalanceMock).toHaveBeenCalledWith(first.account.id, { requireReportedBalance: true });
     });
   });
 

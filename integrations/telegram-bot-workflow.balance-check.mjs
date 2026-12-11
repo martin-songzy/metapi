@@ -39,6 +39,27 @@ test('labels failed, skipped and non-task accounts as historical without losing 
   assert.match(html, /old-model/);
 });
 
+test('labels a fallback balance source and counts keys skipped by live discovery', () => {
+  const payload = completed([entry({ accountId: 2 })], [model({
+    balanceSourceAccountId: 2, balanceSourceAccountUsername: 'wallet<&>',
+  })]);
+  const html = render({ ...payload, skippedKeys: [{ siteName: 'A', tokenName: 'slow<&>', message: '获取模型列表超时' }] }).join('');
+  assert.match(html, /\$0\.00（来源：wallet&lt;&amp;&gt;）/);
+  assert.match(html, /1 个 Key 未获取到模型，本次已跳过/);
+  assert.match(html, /A \/ slow&lt;&amp;&gt;（获取模型列表超时）/);
+});
+
+test('reports key failure reasons when every selected key was skipped', () => {
+  const html = render({
+    ...completed([], []),
+    skippedSites: [{ siteId: 1, code: 'credential_invalid' }],
+    skippedKeys: [{ siteName: 'A', tokenName: '', message: '上游拒绝了此凭据' }],
+  }).join('');
+  assert.match(html, /A \/ 主 Key（上游拒绝了此凭据）/);
+  assert.match(html, /1 个站点已跳过/);
+  assert.match(html, /没有可用模型/);
+});
+
 test('warns about balance failures before the no-supported-model return', () => {
   const html = render(completed([entry({ status: 'failed', balance: null })], [])).join('');
   assert.match(html, /余额未刷新/);

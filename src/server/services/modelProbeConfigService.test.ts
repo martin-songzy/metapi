@@ -191,8 +191,15 @@ describe('modelProbeConfigService', () => {
       expect(service.normalizeModelProbeConfig({ maxTokens: Number.NaN }).maxTokens).toBe(64);
     });
 
+    it('normalizes the model list timeout as whole seconds within 1–60', () => {
+      expect(service.normalizeModelProbeConfig({ modelListTimeoutSec: 0 }).modelListTimeoutSec).toBe(1);
+      expect(service.normalizeModelProbeConfig({ modelListTimeoutSec: 61 }).modelListTimeoutSec).toBe(60);
+      expect(service.normalizeModelProbeConfig({ modelListTimeoutSec: 24.9 }).modelListTimeoutSec).toBe(24);
+    });
+
     it('falls back to defaults instead of clamping empty-ish numeric fields to the floor', () => {
       for (const blank of [null, undefined, '', '   ', [], false, {}]) {
+        expect(service.normalizeModelProbeConfig({ modelListTimeoutSec: blank }).modelListTimeoutSec).toBe(10);
         expect(service.normalizeModelProbeConfig({ timeoutMs: blank }).timeoutMs).toBe(15000);
         expect(service.normalizeModelProbeConfig({ siteConcurrency: blank }).siteConcurrency).toBe(5);
         expect(service.normalizeModelProbeConfig({ modelConcurrency: blank }).modelConcurrency).toBe(1);
@@ -385,6 +392,18 @@ describe('modelProbeConfigService', () => {
       expect(rows).toHaveLength(0);
     });
 
+    it('defaults the model list timeout to 10s for an older settings row without changing the probe timeout', async () => {
+      await db.insert(schema.settings).values({
+        key: service.MODEL_PROBE_CONFIG_SETTING_KEY,
+        value: JSON.stringify({ timeoutMs: 27_000 }),
+      }).run();
+
+      await expect(service.loadModelProbeConfig()).resolves.toMatchObject({
+        modelListTimeoutSec: 10,
+        timeoutMs: 27_000,
+      });
+    });
+
     it('upserts exactly one JSON settings row under model_probe_config_v1', async () => {
       expect(service.MODEL_PROBE_CONFIG_SETTING_KEY).toBe('model_probe_config_v1');
 
@@ -413,10 +432,12 @@ describe('modelProbeConfigService', () => {
         userAgents: [{ id: 'custom', label: 'Custom', value: 'my-agent/1.0' }],
         defaultUserAgentId: 'custom',
         concurrency: 2,
+        modelListTimeoutSec: 24,
         timeoutMs: 9000,
         syncToRouting: true,
       });
 
+      expect(saved.modelListTimeoutSec).toBe(24);
       await expect(service.loadModelProbeConfig()).resolves.toEqual(saved);
     });
 

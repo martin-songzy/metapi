@@ -1,4 +1,4 @@
-import { ApiTokenInfo, BasePlatformAdapter, CheckinResult, BalanceInfo, UserInfo, TokenVerifyResult, CreateApiTokenOptions, type SiteAnnouncement } from './base.js';
+import { ApiTokenInfo, BasePlatformAdapter, CheckinResult, BalanceInfo, UserInfo, TokenVerifyResult, CreateApiTokenOptions, isReportedBalanceValue, type SiteAnnouncement } from './base.js';
 import type { RequestInit as UndiciRequestInit } from 'undici';
 import { createContext, runInContext } from 'node:vm';
 import { withSiteProxyRequestInit } from '../siteProxy.js';
@@ -6,6 +6,7 @@ import { fetchJsonWithShieldCookieRetry } from './newApiShield.js';
 
 export class NewApiAdapter extends BasePlatformAdapter {
   readonly platformName: string = 'new-api';
+  readonly supportsBalanceRefresh = true;
 
   async detect(url: string): Promise<boolean> {
     try {
@@ -346,7 +347,10 @@ export class NewApiAdapter extends BasePlatformAdapter {
     const total = quota + used;
     const todayIncome = Number.isFinite(data?.today_income) ? (data.today_income / 500000) : undefined;
     const todayQuotaConsumption = Number.isFinite(data?.today_quota_consumption) ? (data.today_quota_consumption / 500000) : undefined;
-    return { balance: quota, used, quota: total, todayIncome, todayQuotaConsumption };
+    return {
+      balance: quota, used, quota: total, todayIncome, todayQuotaConsumption,
+      ...(!isReportedBalanceValue(data?.quota) && { balanceReported: false as const }),
+    };
   }
 
   private extractLoginAccessToken(payload: any): string | null {

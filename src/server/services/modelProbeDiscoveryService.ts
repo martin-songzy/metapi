@@ -3,7 +3,7 @@ import { db, schema } from '../db/index.js';
 import { requireSiteApiBaseUrl } from './siteApiEndpointService.js';
 import { getAdapter } from './platforms/index.js';
 import { resolvePlatformUserId } from './accountExtraConfig.js';
-import { resolveChannelProxyUrl, withAccountProxyOverride, withResolvedProxyRequestInit } from './siteProxy.js';
+import { resolveChannelProxyUrl, withAccountProxyOverride, withAdapterRequestSignal, withResolvedProxyRequestInit } from './siteProxy.js';
 import {
   ACCOUNT_TOKEN_VALUE_STATUS_READY,
   isMaskedTokenValue,
@@ -83,10 +83,17 @@ export type ModelProbeDiscoveryErrorCode =
   | 'base_url_unavailable'
   | 'no_models';
 
+type FailedProbeKey = {
+  tokenId: number;
+  tokenName: string;
+  message: string;
+};
+
 export class ModelProbeDiscoveryError extends Error {
   readonly code: ModelProbeDiscoveryErrorCode;
   readonly oauthProvider: string | null;
   readonly liveFailure: ModelProbeLiveFailure | null;
+  readonly failedKeys: FailedProbeKey[];
 
   constructor(
     code: ModelProbeDiscoveryErrorCode,
@@ -94,6 +101,7 @@ export class ModelProbeDiscoveryError extends Error {
     options?: {
       oauthProvider?: string | null;
       liveFailure?: ModelProbeLiveFailure | null;
+      failedKeys?: FailedProbeKey[];
       cause?: unknown;
     },
   ) {
@@ -102,6 +110,16 @@ export class ModelProbeDiscoveryError extends Error {
     this.code = code;
     this.oauthProvider = options?.oauthProvider ?? null;
     this.liveFailure = options?.liveFailure ?? null;
+    this.failedKeys = options?.failedKeys ?? [];
+  }
+}
+
+export function describeModelCatalogFailure(failure: ModelProbeLiveFailure | null): string {
+  switch (failure?.kind) {
+    case 'auth': return '上游拒绝了此凭据';
+    case 'timeout': return '获取模型列表超时';
+    case 'transport': return '无法获取上游模型列表';
+    default: return '未获取到模型列表';
   }
 }
 
@@ -628,24 +646,31 @@ export type ModelProbeKeyDiscoveryResult = {
   models: string[];
 };
 
-/**
- * Per-key model discovery: every key on the site's highest-priority account
- * fetches its own catalog, and the site's target list is their union.
- *
- * The union matters because keys on one relay account routinely sit in different
- * token groups, so a model only key B can reach would never be probed if the
- * target list came from key A alone.
- *
- * Two deliberate asymmetries between the primary key and the additional ones:
- *
- *  - The primary key keeps today's exact semantics by delegating to
- *    `discoverModelsForActiveProbe` (token catalog → management adapter → cached
- *    fallback), so existing single-key behaviour is untouched.
- *  - Additional keys use `/v1/models` ONLY. The management adapter is user-scoped,
- *    not token-scoped, so it would hand every key an identical list and erase the
- *    very difference this feature exists to show. Cache is per-account for the
- *    same reason. An additional key that reaches nothing reports nothing.
- */
+/** Each key has one budget for catalog fetches, including any adapter fallback. */
+async function withKeyDiscoveryDeadline<T>(
+  timeoutMs: number,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const budget = Math.max(1, Math.round(timeoutMs));
+  const timeoutError = new DiscoveryTimeoutError(`模型发现超时（${budget}ms）`);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort(timeoutError);
+      reject(timeoutError);
+    }, budget);
+  });
+  try {
+    const result = await Promise.race([run(controller.signal), timedOut]);
+    controller.signal.throwIfAborted();
+    return result;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Discover each usable key's current models, without reading historical catalogs. */
 export async function discoverProbeKeysForActiveProbe(input: {
   siteId: number;
   timeoutMs: number;
@@ -654,175 +679,85 @@ export async function discoverProbeKeysForActiveProbe(input: {
     .from(schema.sites)
     .where(eq(schema.sites.id, input.siteId))
     .get();
-  if (!site) {
-    throw new ModelProbeDiscoveryError('site_not_found', '站点不存在');
-  }
+  if (!site) throw new ModelProbeDiscoveryError('site_not_found', '站点不存在');
 
   const adapter = getAdapter(site.platform);
   if (!adapter) {
-    throw new ModelProbeDiscoveryError(
-      'adapter_unavailable',
-      `站点平台 ${site.platform || '未知'} 暂不支持模型发现`,
-    );
+    throw new ModelProbeDiscoveryError('adapter_unavailable', '该站点平台暂不支持模型发现');
   }
-
   const selected = await selectProbeKeys(site.id);
   if (!selected) {
-    throw new ModelProbeDiscoveryError(
-      'no_credential',
-      '该站点没有携带可用凭据的活跃账号，请先为账号补充 API Key 或访问令牌',
-    );
+    throw new ModelProbeDiscoveryError('no_credential', '该站点没有携带可用凭据的活跃账号，请先为账号补充 API Key 或访问令牌');
   }
-
   const { account, keys, duplicateTokenNames } = selected;
-
-  // A dead primary key is downgraded from fatal to per-key here: it must not hide
-  // models that a secondary key can still reach. Site-level codes are rethrown
-  // untouched, because no other key can salvage them.
-  let primaryTarget: ModelProbeDiscoveryTarget | null = null;
-  let primaryError: ModelProbeDiscoveryError | null = null;
+  let baseUrl: string;
   try {
-    primaryTarget = await discoverModelsForActiveProbe(input);
-  } catch (error) {
-    if (!(error instanceof ModelProbeDiscoveryError)) throw error;
-    if (error.code === 'site_not_found'
-      || error.code === 'adapter_unavailable'
-      || error.code === 'no_credential') {
-      throw error;
-    }
-    primaryError = error;
+    baseUrl = await requireSiteApiBaseUrl(site);
+  } catch {
+    throw new ModelProbeDiscoveryError('base_url_unavailable', '当前站点的 API 请求地址均不可用');
   }
-
-  // `selectProbeKeys` builds the list with the primary key first, so POSITION is
-  // the discriminator here, not the id. Comparing ids would be wrong twice over:
-  // the sentinel 0 is shared across accounts, and when the primary resolves to a
-  // managed row it carries a real `account_tokens.id` indistinguishable in shape
-  // from the additional keys.
-  const [primaryKey, ...additionalKeys] = keys;
-  if (!primaryKey) {
-    throw new ModelProbeDiscoveryError(
-      'no_credential',
-      '该站点没有携带可用凭据的活跃账号，请先为账号补充 API Key 或访问令牌',
-    );
-  }
-
-  const needsBaseUrl = additionalKeys.some((key) => key.skipReason === null && key.credential);
-
-  let baseUrl: string | null = null;
-  let baseUrlError: string | null = null;
-  if (needsBaseUrl) {
-    try {
-      baseUrl = await requireSiteApiBaseUrl(site);
-    } catch (error) {
-      baseUrlError = (error as { message?: string })?.message || '当前站点的 API 请求地址均不可用';
-    }
-  }
-
   const proxyUrl = await resolveChannelProxyUrl(site, account.extraConfig);
+  const platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
+  const discovered: ProbeKeyDiscovery[] = [];
 
-  const duplicateNote = duplicateTokenNames.length > 0
-    ? [`以下令牌与主 Key 的值相同，已合并为一个 Key，不会重复探测：${duplicateTokenNames.join('、')}`]
-    : [];
-
-  const discovered: ProbeKeyDiscovery[] = [{
-    tokenId: primaryKey.tokenId,
-    tokenName: primaryKey.tokenName,
-    credential: primaryKey.credential,
-    credentialKind: primaryKey.credentialKind,
-    skipReason: null,
-    models: primaryTarget?.models ?? [],
-    source: primaryTarget?.source ?? null,
-    liveFailure: primaryTarget?.source === 'cached'
-      ? primaryTarget.liveFailure
-      : (primaryError?.liveFailure ?? null),
-    notes: [
-      ...(primaryTarget?.notes ?? (primaryError ? [primaryError.message] : [])),
-      ...duplicateNote,
-    ],
-  }];
-
-  for (const key of additionalKeys) {
-    if (key.skipReason !== null || !key.credential) {
-      discovered.push({
-        tokenId: key.tokenId,
-        tokenName: key.tokenName,
-        credential: null,
-        credentialKind: key.credentialKind,
-        skipReason: key.skipReason ?? 'credential_unavailable',
-        models: [],
-        source: null,
-        liveFailure: null,
-        notes: [],
-      });
+  for (const [index, key] of keys.entries()) {
+    const { credential } = key;
+    if (key.skipReason || !credential) {
+      discovered.push({ ...key, credential: null, skipReason: key.skipReason ?? 'credential_unavailable',
+        models: [], source: null, liveFailure: null, notes: [] });
       continue;
     }
 
-    // Every message built below is masked by this key's own value before it can
-    // reach `notes` → the results page, same invariant as the primary path.
-    const maskKey = (text: string) => maskCredentialInText(text, key.credential || '');
+    let models: string[] = [];
+    let liveFailure: ModelProbeLiveFailure | null = null;
+    try {
+      models = await withKeyDiscoveryDeadline(input.timeoutMs, async (signal) => {
+        const usesSession = key.credentialKind === 'access_token';
+        if (!usesSession && !adapter.preferNativeProbeModels) {
+          let catalogError: unknown;
+          const catalog = await fetchTokenAccessibleModels({
+            baseUrl, credential, timeoutMs: input.timeoutMs, signal,
+            onFailure: (error) => { catalogError = error; },
+            buildRequestInit: (init) => withResolvedProxyRequestInit(site, proxyUrl, init),
+          });
+          signal.throwIfAborted();
+          if (catalog !== null) return normalizeModelNames(catalog);
+          if (!adapter.getProbeModels || classifyLiveFailure(catalogError, credential).kind === 'auth') {
+            throw catalogError ?? new Error('无法获取上游模型列表');
+          }
+        }
 
-    if (!baseUrl) {
-      discovered.push({
-        tokenId: key.tokenId,
-        tokenName: key.tokenName,
-        credential: key.credential,
-        credentialKind: key.credentialKind,
-        skipReason: null,
-        models: [],
-        source: 'live',
-        liveFailure: {
-          kind: 'transport',
-          status: null,
-          message: maskKey(baseUrlError || '当前站点的 API 请求地址均不可用'),
-        },
-        notes: [maskKey(`获取模型列表失败：${baseUrlError || '当前站点的 API 请求地址均不可用'}`)],
+        const models = await withAccountProxyOverride(proxyUrl, () => withAdapterRequestSignal(signal, () => (
+          adapter.getProbeModels
+            ? adapter.getProbeModels(baseUrl, credential)
+            : adapter.getModels(baseUrl, credential, platformUserId)
+        )));
+        return normalizeModelNames(models);
       });
-      continue;
+    } catch (error) {
+      const failure = classifyLiveFailure(error, credential);
+      liveFailure = { ...failure, message: describeModelCatalogFailure(failure) };
     }
-
-    // Never throws by contract, so no classification is needed — a null return and
-    // an empty array are both "this key reached nothing".
-    const viaToken = await fetchTokenAccessibleModels({
-      baseUrl,
-      credential: key.credential,
-      timeoutMs: input.timeoutMs,
-      buildRequestInit: (init) => withResolvedProxyRequestInit(site, proxyUrl, init),
-    });
-
-    const models = normalizeModelNames(viaToken || []);
-    discovered.push({
-      tokenId: key.tokenId,
-      tokenName: key.tokenName,
-      credential: key.credential,
-      credentialKind: key.credentialKind,
-      skipReason: null,
-      models,
-      source: 'live',
-      liveFailure: models.length > 0 ? null : {
-        kind: 'empty_unknown',
-        status: null,
-        message: '该 Key 的 /v1/models 没有返回任何模型。可能是它所在的令牌分组确实没有可用模型，'
-          + '也可能是该 Key 已失效',
-      },
-      notes: models.length > 0
-        ? []
-        : [maskKey('该 Key 未获取到模型列表，本次不会为它发起探测')],
-    });
+    if (models.length === 0 && !liveFailure) {
+      liveFailure = { kind: 'empty_unknown', status: null, message: '该 Key 未获取到模型列表' };
+    }
+    const notes = liveFailure ? [`本次跳过：${liveFailure.message}`] : [];
+    if (index === 0 && duplicateTokenNames.length > 0) {
+      notes.push(`以下令牌与主 Key 的值相同，已合并为一个 Key，不会重复探测：${duplicateTokenNames.join('、')}`);
+    }
+    discovered.push({ ...key, models, source: 'live', liveFailure, notes });
   }
 
   const models = normalizeModelNames(discovered.flatMap((key) => key.models));
-
-  // Nothing reachable through any key. Surface the primary key's own diagnosis
-  // rather than a generic message — it is the only path that distinguishes
-  // auth failure from an empty catalog.
   if (models.length === 0) {
-    if (primaryError) throw primaryError;
-    throw new ModelProbeDiscoveryError(
-      'no_models',
-      '没有可探测的模型：该账号下所有 Key 都没有返回模型',
-      { oauthProvider: getOauthInfoFromAccount(account)?.provider || null },
-    );
+    const primaryFailure = discovered[0]?.liveFailure ?? null;
+    const code = primaryFailure?.kind === 'auth' ? 'credential_invalid' : 'no_models';
+    const failedKeys = discovered.filter((key) => key.liveFailure).map(({ tokenId, tokenName, liveFailure }) => ({
+      tokenId, tokenName, message: describeModelCatalogFailure(liveFailure),
+    }));
+    throw new ModelProbeDiscoveryError(code, '站点所有 Key 均未获取到模型列表', {
+      liveFailure: primaryFailure, failedKeys,
+    });
   }
-
   return { site, account, keys: discovered, models };
 }

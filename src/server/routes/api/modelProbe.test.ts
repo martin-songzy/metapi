@@ -146,6 +146,7 @@ describe('model probe API routes', () => {
         config: {
           siteConcurrency: number;
           modelConcurrency: number;
+          modelListTimeoutSec: number;
           timeoutMs: number;
           interestPatterns: string[];
           syncToRouting: boolean;
@@ -155,6 +156,8 @@ describe('model probe API routes', () => {
           maxSiteConcurrency: number;
           minModelConcurrency: number;
           maxModelConcurrency: number;
+          minModelListTimeoutSec: number;
+          maxModelListTimeoutSec: number;
           confirmTargetThreshold: number;
           maxRunTargets: number;
         };
@@ -163,11 +166,15 @@ describe('model probe API routes', () => {
       expect(body.config.interestPatterns).toEqual([]);
       expect(body.config.siteConcurrency).toBe(5);
       expect(body.config.modelConcurrency).toBe(1);
+      expect(body.config.modelListTimeoutSec).toBe(10);
+      expect(body.config.timeoutMs).toBe(15_000);
       expect(body.config.syncToRouting).toBe(false);
       expect(body.limits.minSiteConcurrency).toBe(configService.MODEL_PROBE_MIN_SITE_CONCURRENCY);
       expect(body.limits.maxSiteConcurrency).toBe(configService.MODEL_PROBE_MAX_SITE_CONCURRENCY);
       expect(body.limits.minModelConcurrency).toBe(configService.MODEL_PROBE_MIN_MODEL_CONCURRENCY);
       expect(body.limits.maxModelConcurrency).toBe(configService.MODEL_PROBE_MAX_MODEL_CONCURRENCY);
+      expect(body.limits.minModelListTimeoutSec).toBe(1);
+      expect(body.limits.maxModelListTimeoutSec).toBe(60);
       expect(body.limits.maxRunTargets).toBe(runService.MAX_ACTIVE_PROBE_RUN_TARGETS);
       // The confirmation gate is deliberately disabled: the threshold is Infinity,
       // which `JSON.stringify` emits as null. The only surviving pre-run gate is the
@@ -211,6 +218,34 @@ describe('model probe API routes', () => {
       const rereadConfig = (reread.json() as { config: { siteConcurrency: number; modelConcurrency: number } }).config;
       expect(rereadConfig.siteConcurrency).toBe(3);
       expect(rereadConfig.modelConcurrency).toBe(2);
+    });
+
+    it('round-trips modelListTimeoutSec independently of timeoutMs across partial config saves', async () => {
+      const setProbeTimeout = await app.inject({
+        method: 'PUT',
+        url: '/api/model-probe/config',
+        payload: { timeoutMs: 27_000 },
+      });
+      expect(setProbeTimeout.statusCode).toBe(200);
+      expect(setProbeTimeout.json().config).toMatchObject({ modelListTimeoutSec: 10, timeoutMs: 27_000 });
+
+      const setModelListTimeout = await app.inject({
+        method: 'PUT',
+        url: '/api/model-probe/config',
+        payload: { modelListTimeoutSec: 23 },
+      });
+      expect(setModelListTimeout.statusCode).toBe(200);
+      expect(setModelListTimeout.json().config).toMatchObject({ modelListTimeoutSec: 23, timeoutMs: 27_000 });
+
+      const setOtherField = await app.inject({
+        method: 'PUT',
+        url: '/api/model-probe/config',
+        payload: { syncToRouting: true },
+      });
+      expect(setOtherField.statusCode).toBe(200);
+      const reread = await app.inject({ method: 'GET', url: '/api/model-probe/config' });
+      expect(reread.statusCode).toBe(200);
+      expect(reread.json().config).toMatchObject({ modelListTimeoutSec: 23, timeoutMs: 27_000, syncToRouting: true });
     });
 
     it('maps an uncompilable interest pattern to 400 with the offending entries', async () => {

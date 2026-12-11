@@ -23,6 +23,8 @@ import {
   MODEL_PROBE_MAX_SITE_CONCURRENCY,
   MODEL_PROBE_MIN_MODEL_CONCURRENCY,
   MODEL_PROBE_MAX_MODEL_CONCURRENCY,
+  MODEL_PROBE_MIN_MODEL_LIST_TIMEOUT_SEC,
+  MODEL_PROBE_MAX_MODEL_LIST_TIMEOUT_SEC,
   MODEL_PROBE_MIN_TIMEOUT_MS,
   loadModelProbeConfig,
   saveModelProbeConfig,
@@ -217,6 +219,7 @@ export type ModelProbePreviewKeyResponse = {
   skipReason: ModelProbePreviewKey['skipReason'];
   discoveredCount: number;
   modelCount: number;
+  discoverySkip?: string;
 };
 
 export type ModelProbeSkippedSiteResponse = {
@@ -224,6 +227,7 @@ export type ModelProbeSkippedSiteResponse = {
   siteName: string;
   code: ModelProbeSkippedSite['code'];
   message: string;
+  failedKeys?: ModelProbeSkippedSite['failedKeys'];
 };
 
 export type ModelProbePreviewResponse = {
@@ -262,6 +266,7 @@ export function toModelProbePreviewResponse(preview: ModelProbePreview): ModelPr
         skipReason: key.skipReason,
         discoveredCount: key.discoveredCount,
         modelCount: key.modelCount,
+        ...(key.discoverySkip && { discoverySkip: key.discoverySkip }),
       })),
       liveFailure: site.liveFailure
         ? {
@@ -284,6 +289,9 @@ export function toModelProbePreviewResponse(preview: ModelProbePreview): ModelPr
       siteName: skip.siteName,
       code: skip.code,
       message: redactUpstreamProbeText(skip.message),
+      ...(skip.failedKeys && { failedKeys: skip.failedKeys.map(({ tokenId, tokenName, message }) => ({
+        tokenId, tokenName, message: redactUpstreamProbeText(message),
+      })) }),
     })),
     exceedsRunLimit: preview.exceedsRunLimit,
   };
@@ -416,11 +424,17 @@ export function redactBackgroundTaskForResponse(task: BackgroundTask): Backgroun
     createdAt: entry.createdAt,
   }));
 
+  let result = task.result;
+  if (result && typeof result === 'object' && 'results' in result && Array.isArray(result.results)) {
+    // The per-run rows serve the remote API. The web task only needs its summary.
+    const { results: _rows, ...summary } = result;
+    result = summary;
+  }
   return {
     ...task,
     message: redactUpstreamProbeText(task.message),
     error: redactNullableUpstreamProbeText(task.error),
-    result: redactUnknownDeep(task.result, { nodes: MAX_TASK_REDACTION_NODES }),
+    result: redactUnknownDeep(result, { nodes: MAX_TASK_REDACTION_NODES }),
     logs,
   };
 }
@@ -450,6 +464,8 @@ export type ModelProbeConfigLimits = {
   minConcurrency: number;
   /** @deprecated see minConcurrency. */
   maxConcurrency: number;
+  minModelListTimeoutSec: number;
+  maxModelListTimeoutSec: number;
   minTimeoutMs: number;
   maxTimeoutMs: number;
   minMaxTokens: number;
@@ -472,6 +488,8 @@ export function getModelProbeConfigLimits(): ModelProbeConfigLimits {
     // frontend rendering a single 并数 field still gets working bounds.
     minConcurrency: MODEL_PROBE_MIN_MODEL_CONCURRENCY,
     maxConcurrency: MODEL_PROBE_MAX_MODEL_CONCURRENCY,
+    minModelListTimeoutSec: MODEL_PROBE_MIN_MODEL_LIST_TIMEOUT_SEC,
+    maxModelListTimeoutSec: MODEL_PROBE_MAX_MODEL_LIST_TIMEOUT_SEC,
     minTimeoutMs: MODEL_PROBE_MIN_TIMEOUT_MS,
     maxTimeoutMs: MODEL_PROBE_MAX_TIMEOUT_MS,
     minMaxTokens: MODEL_PROBE_MIN_MAX_TOKENS,

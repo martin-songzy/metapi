@@ -281,13 +281,20 @@ export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, 
   const balancesByAccount = useMemo(() => new Map(
     balanceRefresh?.accounts.map((entry) => [entry.accountId, entry]),
   ), [balanceRefresh]);
+  const balancesBySite = useMemo(() => new Map(
+    balanceRefresh?.accounts.filter((entry) => entry.siteRepresentative && entry.status === 'refreshed').map((entry) => [entry.siteId, entry]),
+  ), [balanceRefresh]);
   const renderBalance = (row: ModelProbeResult) => {
-    const refresh = row.accountId == null ? undefined : balancesByAccount.get(row.accountId);
+    const refresh = (row.accountId == null ? undefined : balancesByAccount.get(row.accountId)) ?? balancesBySite.get(row.siteId);
     const refreshed = refresh?.status === 'refreshed';
     const amount = refreshed ? refresh.balance : row.balance;
+    const source = refreshed && refresh.accountId !== row.accountId
+      ? refresh.accountUsername || `#${refresh.accountId}`
+      : null;
     return (
       <span title={refresh?.reason || (refreshed ? `本次刷新：${refresh.refreshedAt || ''}` : '未在本次刷新，金额为历史记录')}>
         {formatBalance(amount)}{!refreshed && <small>（未刷新）</small>}
+        {source && <small>（来源：{source}）</small>}
       </span>
     );
   };
@@ -929,7 +936,7 @@ export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, 
         <div>
           <div style={{ fontSize: 15, fontWeight: 600 }}>探测结果</div>
           <div style={{ ...hintStyle, marginTop: 6 }}>
-            每行是一次真实请求得出的结论。「未确定」只说明这次没测出来，不代表模型不可用。
+            这里显示各模型和 Key 的最近探测记录。请看检测时间确认结果来自哪一轮。
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>

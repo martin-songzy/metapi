@@ -105,11 +105,10 @@ curl -H "Authorization: Bearer your-token" \
 - `/run` 的 `siteIds: "all"` 只覆盖连接管理「完整账号」与「直连 Key」中出现的站点；显式传入的 ID 也会由服务端重新校验，范围外站点不会发起探测。
 - **小范围探测**（≤50 个目标）：同步等待完成，直接返回结果
 - **大范围探测**（>50 个目标）：异步执行，返回 `taskId` 用于轮询
-- 模型请求结束后，会对本次实际探测的账号逐一刷新余额，同一账号的多个模型或 Key 只刷新一次。余额刷新结束后，任务才进入完成状态。
-- `balanceRefresh.accounts[]` 记录每个账号本次刷新的结果：`refreshed` 表示成功，`failed` 表示失败，`skipped` 表示连接不支持刷新或站点已禁用。余额刷新失败不影响已完成的模型检测结果。
-- 每条刷新记录包含 `accountId`、`siteId`、`status`、`balance`、`refreshedAt`、`reason`；只有 `refreshed` 的 `balance` 是本次刷新的金额，`0` 也是有效余额。
-- 完成响应的 `available[]` 增加 `accountId`、`balanceRefreshStatus`、`balanceRefreshedAt`、`balanceRefreshReason`。成功时 `balance` 使用本次任务保存的金额；失败、跳过或没有本次刷新记录时，金额仅供历史参考。同步 `/run` 和异步 `/status` 使用相同规则，查询状态不会再次刷新余额。
-- 结果按站点展示余额，站点名后不附加账号编号。刷新成功直接显示金额（如 `$12.34`）；未刷新显示原金额并标注“（未刷新）”（如 `$12.34（未刷新）`）。
+- 每把 Key 必须实时获取模型列表才会进入测试。目录获取使用「模型可用性 → 设置」中的独立超时，默认 10 秒。结果和计数取自本次实际探测。`skippedKeys` 列出未获取到模型的 Key 和原因，`skippedSites` 列出被跳过的站点和原因代码。
+- 模型请求结束后，实际探测过的站点可以并行查余额。每站先查测试账号，再依序尝试其他可查询的账号，首次拿到有效金额即停止。真实的 `0` 也算成功。余额查询结束后任务进入完成状态。
+- `balanceRefresh.accounts[]` 每站保留一条结果。`siteRepresentative: true` 表示该记录用于展示站点余额，`accountId` 和 `accountUsername` 标识来源账号。`refreshed` 带本次金额和时间，`failed`、`skipped` 说明未刷新原因。
+- 成功时 `available[].balance` 使用本次记录。若余额来自另一个账号，`balanceSourceAccountId` 和 `balanceSourceAccountUsername` 标识金额来源。未刷新时显示历史金额。同步 `/run` 与异步 `/status` 读取同一任务结果，状态查询不会再次刷新余额。
 
 #### 请求体
 

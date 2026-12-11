@@ -10,6 +10,7 @@ type FetchModelsOptions = {
   headers?: Record<string, string>;
   resolveUrl?: (normalizedBaseUrl: string) => string;
   mapResponse?: (payload: any) => unknown[];
+  liveCatalog?: boolean;
 };
 
 export function normalizePlatformBaseUrl(baseUrl: string): string {
@@ -38,6 +39,10 @@ export function resolveVersionedModelsUrl(baseUrl: string): string {
 export abstract class StandardApiProviderAdapterBase extends BasePlatformAdapter {
   protected loginUnsupportedMessage = 'login endpoint not supported';
   protected checkinUnsupportedMessage = 'checkin endpoint not supported';
+
+  getProbeModels(baseUrl: string, token: string): Promise<string[]> {
+    return this.getModels(baseUrl, token);
+  }
 
   override async login(_baseUrl: string, _username: string, _password: string) {
     return {
@@ -72,7 +77,8 @@ export abstract class StandardApiProviderAdapterBase extends BasePlatformAdapter
       payload = await this.fetchJson<any>(url, {
         headers: options.headers,
       });
-    } catch {
+    } catch (error) {
+      if (options.liveCatalog) throw error;
       return [];
     }
 
@@ -86,8 +92,12 @@ export abstract class StandardApiProviderAdapterBase extends BasePlatformAdapter
       throw new Error('invalid standard models payload');
     }
 
-    return rows
+    const models = rows
       .map((item) => (typeof item === 'string' ? item.trim() : ''))
       .filter((item) => item.length > 0);
+    if (options.liveCatalog && rows.length > 0 && models.length === 0) {
+      throw new Error('invalid standard models payload');
+    }
+    return models;
   }
 }

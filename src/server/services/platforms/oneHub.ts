@@ -34,6 +34,11 @@ export class OneHubAdapter extends OneApiAdapter {
     return [];
   }
 
+  getProbeModels(baseUrl: string, apiToken: string): Promise<string[]> {
+    // /api/available_model can return a catalog without authenticating a key.
+    return super.getModels(baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, ''), apiToken);
+  }
+
   /**
    * OneHub user groups: /api/user_group_map returns { data: { group_name: ratio, ... } }
    */

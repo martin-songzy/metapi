@@ -1,11 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  listConnectionManagementSiteIds: vi.fn(),
   getBackgroundTask: vi.fn(),
   listBackgroundTasks: vi.fn(() => []),
   listActiveModelProbeResults: vi.fn(),
   previewActiveModelProbe: vi.fn(),
   queueActiveModelProbe: vi.fn(),
+}));
+vi.mock('./connectionManagementSiteScopeService.js', () => ({
+  listConnectionManagementSiteIds: mocks.listConnectionManagementSiteIds,
 }));
 vi.mock('./backgroundTaskService.js', () => ({
   getBackgroundTask: mocks.getBackgroundTask,
@@ -33,6 +37,7 @@ const rows = [
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.listConnectionManagementSiteIds.mockResolvedValue([1, 2]);
   mocks.previewActiveModelProbe.mockResolvedValue({ sites: [{ siteId: 1 }, { siteId: 2 }], totalModels: 2 });
   mocks.queueActiveModelProbe.mockReturnValue({ task: { id: completed.id } });
   mocks.getBackgroundTask.mockReturnValue(completed);
@@ -81,6 +86,33 @@ describe('remote probe balance snapshots', () => {
     expect(status.available?.find((row) => row.accountId === 22)).toMatchObject({ balance: 777, balanceRefreshStatus: 'failed' });
     await getRemoteProbeStatus(completed.id);
     expect(mocks.queueActiveModelProbe).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses only live results from this task and labels the source of a fallback site balance', async () => {
+    const snapshot = { ...completed, result: {
+      results: [rows[0]],
+      balanceRefresh: { accounts: [{ ...balanceRefresh.accounts[0], accountId: 44, accountUsername: 'wallet', siteRepresentative: true }] },
+      skippedKeys: [{ siteId: 1, siteName: 'A', tokenId: 19, tokenName: 'slow', message: '获取模型列表超时' }],
+    } };
+    mocks.getBackgroundTask.mockReturnValue(snapshot);
+
+    const result = await runRemoteProbe({ siteIds: 'all' });
+    const status = await getRemoteProbeStatus(completed.id);
+    expect(result.summary).toMatchObject({ totalProbed: 1, supported: 1 });
+    expect(status.available).toEqual(result.available);
+    expect(result.available).toEqual([expect.objectContaining({
+      modelName: 'gpt-a', accountId: 11, balance: 0, balanceRefreshStatus: 'refreshed',
+      balanceSourceAccountId: 44, balanceSourceAccountUsername: 'wallet',
+    })]);
+    expect(result.skippedKeys).toEqual(snapshot.result.skippedKeys);
+    expect(mocks.listActiveModelProbeResults).not.toHaveBeenCalled();
+
+    mocks.listConnectionManagementSiteIds.mockResolvedValue([2]);
+    expect((await getRemoteProbeStatus(completed.id)).available).toEqual([]);
+
+    mocks.getBackgroundTask.mockReturnValue({ ...snapshot, result: { ...snapshot.result, results: [] } });
+    expect((await getRemoteProbeStatus(completed.id)).available).toEqual([]);
+    expect(mocks.listActiveModelProbeResults).not.toHaveBeenCalled();
   });
 
   it('keeps async start immediate and reports completed only when the runner has settled', async () => {

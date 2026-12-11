@@ -235,7 +235,7 @@ async function tryAutoRelogin(account: any, site: any): Promise<string | null> {
   return loginResult.accessToken;
 }
 
-export async function refreshBalance(accountId: number) {
+export async function refreshBalance(accountId: number, options?: { requireReportedBalance?: boolean }) {
   const rows = await db
     .select()
     .from(schema.accounts)
@@ -266,13 +266,14 @@ export async function refreshBalance(accountId: number) {
   const adapter = getAdapter(site.platform);
   if (!adapter) return null;
 
-  if (isApiKeyConnection(account)) {
+  const proxyOnly = isApiKeyConnection(account);
+  if (proxyOnly || (options?.requireReportedBalance && adapter.supportsBalanceRefresh !== true)) {
     return {
       balance: account.balance ?? 0,
       used: account.balanceUsed ?? 0,
       quota: account.quota ?? 0,
       skipped: true,
-      reason: 'proxy_only',
+      reason: proxyOnly ? 'proxy_only' as const : 'balance_unsupported' as const,
     };
   }
 
@@ -360,6 +361,9 @@ export async function refreshBalance(accountId: number) {
 
   if (!balanceInfo) {
     throw new Error('failed to fetch balance');
+  }
+  if (options?.requireReportedBalance && (balanceInfo.balanceReported === false || !Number.isFinite(balanceInfo.balance))) {
+    throw new Error('failed to fetch reported balance');
   }
 
   if (

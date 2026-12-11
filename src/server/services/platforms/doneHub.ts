@@ -1,5 +1,5 @@
 import { OneHubAdapter } from './oneHub.js';
-import type { BalanceInfo, CheckinResult, SiteAnnouncement } from './base.js';
+import { isReportedBalanceValue, type BalanceInfo, type CheckinResult, type SiteAnnouncement } from './base.js';
 
 export class DoneHubAdapter extends OneHubAdapter {
   readonly platformName: string = 'done-hub';
@@ -29,7 +29,10 @@ export class DoneHubAdapter extends OneHubAdapter {
     const todayQuotaConsumption = Number.isFinite(data?.today_quota_consumption)
       ? (data.today_quota_consumption / 500000)
       : undefined;
-    return { balance: quotaRemaining, used, quota: total, todayIncome, todayQuotaConsumption };
+    return {
+      balance: quotaRemaining, used, quota: total, todayIncome, todayQuotaConsumption,
+      ...(!isReportedBalanceValue(data?.quota) && { balanceReported: false as const }),
+    };
   }
 
   override async getSiteAnnouncements(baseUrl: string, _accessToken: string): Promise<SiteAnnouncement[]> {

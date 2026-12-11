@@ -43,6 +43,7 @@ describe('parseTokenModelsPayload', () => {
     // null means "the endpoint told us nothing usable" and triggers the adapter
     // fallback. Collapsing them would either fabricate targets or hide real ones.
     expect(parseTokenModelsPayload({ data: [] })).toEqual([]);
+    expect(parseTokenModelsPayload({ data: [{ id: 42 }, ' '] })).toBeNull();
     expect(parseTokenModelsPayload({ error: 'nope' })).toBeNull();
   });
 });

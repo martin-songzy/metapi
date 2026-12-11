@@ -110,6 +110,18 @@ describe('ClaudeAdapter', () => {
     expect(requests.map((request) => request.url)).toEqual(['/anthropic/coding/v1/models', '/v2/coding/models']);
   });
 
+  it('treats an empty native catalog as authoritative for probes', async () => {
+    await startServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: req.url === '/anthropic/v1/models' ? [] : [{ id: 'fallback-model' }] }));
+    });
+
+    const adapter = new ClaudeAdapter();
+    await expect(adapter.getProbeModels(`${baseUrl}/anthropic`, 'tp-test')).resolves.toEqual([]);
+    expect(requests.map(({ url }) => url)).toEqual(['/anthropic/v1/models']);
+    await expect(adapter.getModels(`${baseUrl}/anthropic`, 'tp-test')).resolves.toEqual(['fallback-model']);
+  });
+
   it('does not fall back for non-anthropic base urls', async () => {
     await startServer((_req, res) => {
       res.writeHead(404, { 'Content-Type': 'application/json' });

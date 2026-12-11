@@ -1,4 +1,4 @@
-import { ApiTokenInfo, BasePlatformAdapter, CheckinResult, BalanceInfo, CreateApiTokenOptions } from './base.js';
+import { ApiTokenInfo, BasePlatformAdapter, CheckinResult, BalanceInfo, CreateApiTokenOptions, isReportedBalanceValue } from './base.js';
 
 type CreateApiTokenPayload = {
   name: string;
@@ -13,6 +13,7 @@ type CreateApiTokenPayload = {
 
 export class OneApiAdapter extends BasePlatformAdapter {
   readonly platformName: string = 'one-api';
+  readonly supportsBalanceRefresh = true;
 
   private normalizeTokenKeyForCompare(value?: string | null): string {
     const trimmed = (value || '').trim();
@@ -73,7 +74,10 @@ export class OneApiAdapter extends BasePlatformAdapter {
     const used = (data?.used_quota || 0) / 500000;
     const todayIncome = Number.isFinite(data?.today_income) ? (data.today_income / 500000) : undefined;
     const todayQuotaConsumption = Number.isFinite(data?.today_quota_consumption) ? (data.today_quota_consumption / 500000) : undefined;
-    return { balance: quota - used, used, quota, todayIncome, todayQuotaConsumption };
+    return {
+      balance: quota - used, used, quota, todayIncome, todayQuotaConsumption,
+      ...(!isReportedBalanceValue(data?.quota) && { balanceReported: false as const }),
+    };
   }
 
   async getModels(baseUrl: string, apiToken: string, _platformUserId?: number): Promise<string[]> {

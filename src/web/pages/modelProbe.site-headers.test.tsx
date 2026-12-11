@@ -26,10 +26,11 @@ const config: ModelProbeConfig = {
   interestPatterns: [], disabledInterestPatterns: [], prompts: ['hi'], errorKeywords: [],
   userAgents: [{ id: 'codex', label: 'Codex CLI', value: 'codex-test/1.0' }],
   defaultUserAgentId: 'codex', siteConcurrency: 1, modelConcurrency: 1,
-  timeoutMs: 5000, maxTokens: 10, syncToRouting: false,
+  modelListTimeoutSec: 10, timeoutMs: 5000, maxTokens: 10, syncToRouting: false,
 };
 const limits: ModelProbeConfigLimits = {
   minSiteConcurrency: 1, maxSiteConcurrency: 10, minModelConcurrency: 1, maxModelConcurrency: 8,
+  minModelListTimeoutSec: 1, maxModelListTimeoutSec: 60,
   minTimeoutMs: 3000, maxTimeoutMs: 60000, minMaxTokens: 1, maxMaxTokens: 4096,
   maxInterestPatterns: 50, maxInterestPatternLength: 200, maxPrompts: 50, maxErrorKeywords: 50,
   confirmTargetThreshold: 50, maxRunTargets: 300,

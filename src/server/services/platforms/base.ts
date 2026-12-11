@@ -29,12 +29,19 @@ export interface SubscriptionSummary {
 }
 
 export interface BalanceInfo {
+  /** False when the upstream omitted the balance and a compatibility default was used. */
+  balanceReported?: false;
   balance: number;
   used: number;
   quota: number;
   todayIncome?: number;
   todayQuotaConsumption?: number;
   subscriptionSummary?: SubscriptionSummary;
+}
+
+export function isReportedBalanceValue(value: unknown): boolean {
+  return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
+    && Number.isFinite(Number(value));
 }
 
 interface LoginResult {
@@ -92,6 +99,7 @@ export interface CreateApiTokenOptions {
 
 export interface PlatformAdapter {
   readonly platformName: string;
+  readonly supportsBalanceRefresh?: boolean;
   detect(url: string): Promise<boolean>;
   login(baseUrl: string, username: string, password: string): Promise<LoginResult>;
   getUserInfo(baseUrl: string, accessToken: string, platformUserId?: number): Promise<UserInfo | null>;
@@ -99,6 +107,10 @@ export interface PlatformAdapter {
   checkin(baseUrl: string, accessToken: string, platformUserId?: number): Promise<CheckinResult>;
   getBalance(baseUrl: string, accessToken: string, platformUserId?: number): Promise<BalanceInfo>;
   getModels(baseUrl: string, token: string, platformUserId?: number): Promise<string[]>;
+  /** Whether the probe should start with this platform's native model catalog. */
+  readonly preferNativeProbeModels?: boolean;
+  /** A live catalog that uses the supplied credential throughout. */
+  getProbeModels?(baseUrl: string, token: string): Promise<string[]>;
   getApiToken(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string | null>;
   getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number): Promise<ApiTokenInfo[]>;
   getSiteAnnouncements(baseUrl: string, accessToken: string, platformUserId?: number): Promise<SiteAnnouncement[]>;

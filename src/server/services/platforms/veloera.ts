@@ -1,7 +1,8 @@
-import { BasePlatformAdapter, CheckinResult, BalanceInfo } from './base.js';
+import { BasePlatformAdapter, CheckinResult, BalanceInfo, isReportedBalanceValue } from './base.js';
 
 export class VeloeraAdapter extends BasePlatformAdapter {
   readonly platformName = 'veloera';
+  readonly supportsBalanceRefresh = true;
 
   async detect(url: string): Promise<boolean> {
     try {
@@ -50,7 +51,10 @@ export class VeloeraAdapter extends BasePlatformAdapter {
     const used = (data?.used_quota || 0) / 1000000;
     const todayIncome = Number.isFinite(data?.today_income) ? (data.today_income / 1000000) : undefined;
     const todayQuotaConsumption = Number.isFinite(data?.today_quota_consumption) ? (data.today_quota_consumption / 1000000) : undefined;
-    return { balance: quota - used, used, quota, todayIncome, todayQuotaConsumption };
+    return {
+      balance: quota - used, used, quota, todayIncome, todayQuotaConsumption,
+      ...(!isReportedBalanceValue(data?.quota) && { balanceReported: false as const }),
+    };
   }
 
   async getModels(baseUrl: string, apiToken: string, _platformUserId?: number): Promise<string[]> {

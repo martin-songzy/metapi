@@ -53,6 +53,22 @@ describe('OneHubAdapter', () => {
     expect(models).toEqual(expect.arrayContaining(['gpt-4o', 'claude-3-opus']));
   });
 
+  it('does not read the public catalog for an active probe', async () => {
+    const paths: Array<string | undefined> = [];
+    await startServer((req, res) => {
+      paths.push(req.url);
+      if (req.url === '/v1/models') {
+        res.writeHead(401).end();
+        return;
+      }
+      res.end(JSON.stringify({ data: { 'public-model': {} } }));
+    });
+
+    const adapter = new OneHubAdapter();
+    await expect(adapter.getProbeModels(`${baseUrl}/v1`, 'rejected-token')).rejects.toThrow('HTTP 401');
+    expect(paths).toEqual(['/v1/models']);
+  });
+
   it('returns user groups from /api/user_group_map', async () => {
     await startServer((req, res) => {
       if (req.url === '/api/user_group_map') {

@@ -452,6 +452,24 @@ export default function ModelProbeConfigPanel({ config, limits, onSaved }: Model
 
           <div>
             <div style={{ ...fieldLabelStyle, display: 'flex', alignItems: 'center' }}>
+              <label htmlFor="model-probe-model-list-timeout">获取模型列表超时（秒）</label>
+              <HelpIcon tooltip={`${limits.minModelListTimeoutSec} ~ ${limits.maxModelListTimeoutSec}。每把 Key 获取模型列表的总等待时间，包含备用接口。单次模型探测有独立的超时设置。`} />
+            </div>
+            <input
+              id="model-probe-model-list-timeout"
+              type="number"
+              data-testid="model-probe-model-list-timeout"
+              value={draft.modelListTimeoutSecText}
+              min={limits.minModelListTimeoutSec}
+              max={limits.maxModelListTimeoutSec}
+              step={1}
+              onChange={(event) => setDraft((prev) => ({ ...prev, modelListTimeoutSecText: event.target.value }))}
+              style={numberInputStyle}
+            />
+          </div>
+
+          <div>
+            <div style={{ ...fieldLabelStyle, display: 'flex', alignItems: 'center' }}>
               单次请求超时（毫秒）
               <HelpIcon tooltip={`${limits.minTimeoutMs} ~ ${limits.maxTimeoutMs}`} />
             </div>

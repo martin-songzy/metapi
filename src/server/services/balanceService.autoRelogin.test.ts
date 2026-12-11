@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const adapterMock = {
+  supportsBalanceRefresh: true,
   getBalance: vi.fn(),
   login: vi.fn(),
 };
@@ -85,6 +86,7 @@ vi.mock('undici', () => ({
 
 describe('balanceService auto relogin', () => {
   beforeEach(() => {
+    adapterMock.supportsBalanceRefresh = true;
     adapterMock.getBalance.mockReset();
     adapterMock.login.mockReset();
     selectAllMock.mockReset();
@@ -102,6 +104,24 @@ describe('balanceService auto relogin', () => {
       ok: false,
       json: async () => ({}),
     });
+  });
+
+  it.each([false, true])('does not accept a placeholder as a reported balance (supports balance: %s)', async (supportsBalanceRefresh) => {
+    adapterMock.supportsBalanceRefresh = supportsBalanceRefresh;
+    selectAllMock.mockReturnValue([{
+      accounts: { id: 1, username: 'probe', accessToken: 'session-token', status: 'active' },
+      sites: { id: 1, url: 'https://probe.example.com', platform: 'new-api', status: 'active' },
+    }]);
+    adapterMock.getBalance.mockResolvedValue({ balance: 0, used: 0, quota: 0, balanceReported: false });
+    const { refreshBalance } = await import('./balanceService.js');
+    const refresh = refreshBalance(1, { requireReportedBalance: true });
+    if (supportsBalanceRefresh) {
+      await expect(refresh).rejects.toThrow('failed to fetch reported balance');
+    } else {
+      await expect(refresh).resolves.toMatchObject({ skipped: true, reason: 'balance_unsupported' });
+      expect(adapterMock.getBalance).not.toHaveBeenCalled();
+    }
+    expect(updateSetMock).not.toHaveBeenCalled();
   });
 
   it('retries balance fetch once after successful auto relogin', async () => {

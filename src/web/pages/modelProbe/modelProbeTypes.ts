@@ -81,6 +81,7 @@ export type ModelProbeConfigDraft = {
   defaultUserAgentId: string;
   siteConcurrencyText: string;
   modelConcurrencyText: string;
+  modelListTimeoutSecText: string;
   timeoutMsText: string;
   maxTokensText: string;
   syncToRouting: boolean;
@@ -236,6 +237,7 @@ export function configDraftFromConfig(config: ModelProbeConfig): ModelProbeConfi
     defaultUserAgentId: config.defaultUserAgentId,
     siteConcurrencyText: String(config.siteConcurrency),
     modelConcurrencyText: String(config.modelConcurrency),
+    modelListTimeoutSecText: String(config.modelListTimeoutSec),
     timeoutMsText: String(config.timeoutMs),
     maxTokensText: String(config.maxTokens),
     syncToRouting: config.syncToRouting,
@@ -251,7 +253,7 @@ export function configDraftFromConfig(config: ModelProbeConfig): ModelProbeConfi
 export function configPayloadFromDraft(
   draft: ModelProbeConfigDraft,
   limits: ModelProbeConfigLimits,
-  saved: Pick<ModelProbeConfig, 'siteConcurrency' | 'modelConcurrency' | 'timeoutMs' | 'maxTokens'>,
+  saved: Pick<ModelProbeConfig, 'siteConcurrency' | 'modelConcurrency' | 'modelListTimeoutSec' | 'timeoutMs' | 'maxTokens'>,
 ): ModelProbeConfigPayload {
   return {
     interestPatterns: patternRowsToPatterns(draft.patternRows),
@@ -271,6 +273,12 @@ export function configPayloadFromDraft(
       limits.minModelConcurrency,
       limits.maxModelConcurrency,
       saved.modelConcurrency,
+    ),
+    modelListTimeoutSec: clampDraftInteger(
+      draft.modelListTimeoutSecText,
+      limits.minModelListTimeoutSec,
+      limits.maxModelListTimeoutSec,
+      saved.modelListTimeoutSec,
     ),
     timeoutMs: clampDraftInteger(
       draft.timeoutMsText,

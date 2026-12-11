@@ -544,6 +544,7 @@ export default function ModelProbeRunPanel({ sites, isMobile, onRunFinished }: M
 
   const renderPreviewSite = (site: ModelProbePreviewSite) => {
     const hasDetails = site.liveFailure || site.notes.length > 0;
+    const skippedKeys = site.keys?.filter((key) => key.discoverySkip) ?? [];
 
     return (
       <div
@@ -567,6 +568,11 @@ export default function ModelProbeRunPanel({ sites, isMobile, onRunFinished }: M
             {site.models.length} 个模型
           </span>
         </div>
+        {skippedKeys.map((key) => (
+          <span style={hintStyle} key={key.tokenId}>
+            {key.tokenName || '主 Key'}已跳过（{key.discoverySkip}）
+          </span>
+        ))}
 
         {/* 悬停详情：桌面端鼠标移过时显示 */}
         {!isMobile && hasDetails && (
@@ -678,14 +684,23 @@ export default function ModelProbeRunPanel({ sites, isMobile, onRunFinished }: M
         )}
 
         {preview.skipped.length > 0 && (
-          <div
-            className="alert alert-warning"
-            data-testid="model-probe-preview-skipped"
-            style={{ cursor: 'help' }}
-            title={preview.skipped.map((skip) => `${skip.siteName}（${skip.code}）：${skip.message}`).join('\n')}
-          >
-            {preview.skipped.length} 个站点将被跳过 — 鼠标悬停查看详情
-          </div>
+          <details className="alert alert-warning" data-testid="model-probe-preview-skipped">
+            <summary>{preview.skipped.length} 个站点将被跳过</summary>
+            <ul>
+              {preview.skipped.map((site) => (
+                <li key={site.siteId}>
+                  {site.siteName}：{site.message}
+                  {site.failedKeys?.length ? (
+                    <ul>
+                      {site.failedKeys.map((key) => (
+                        <li key={key.tokenId}>{key.tokenName || '主 Key'}（{key.message}）</li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
 
         {preview.sites.length === 0 ? (
@@ -831,9 +846,9 @@ export default function ModelProbeRunPanel({ sites, isMobile, onRunFinished }: M
             className={`alert alert-${summary.balanceRefresh.accounts.some((entry) => entry.status !== 'refreshed') ? 'warning' : 'info'}`}
             data-testid="model-probe-balance-summary"
           >
-            {summary.balanceRefresh.accounts.length === 0 ? '本次没有实际探测账号，未刷新余额' : (
+            {summary.balanceRefresh.accounts.length === 0 ? '本次未实际探测模型，未刷新余额' : (
               <>
-                <div>本次余额已刷新 {summary.balanceRefresh.accounts.filter((entry) => entry.status === 'refreshed').length} 个账号</div>
+                <div>本次余额已刷新 {summary.balanceRefresh.accounts.filter((entry) => entry.status === 'refreshed').length} 个站点</div>
                 {summary.balanceRefresh.accounts.filter((entry) => entry.status !== 'refreshed').map((entry) => (
                   <div key={entry.accountId}>
                     账号 {entry.accountId}：{entry.reason || '余额未刷新，显示历史金额'}；模型检测结果已保留
@@ -845,6 +860,18 @@ export default function ModelProbeRunPanel({ sites, isMobile, onRunFinished }: M
         )}
 
         {renderSummaryDetails(summary.invalidPatterns, summary.skippedSites)}
+        {summary.skippedKeys && summary.skippedKeys.length > 0 && (
+          <div className="alert alert-warning" data-testid="model-probe-task-skipped-keys">
+            <details>
+              <summary>{summary.skippedKeys.length} 个 Key 未获取到模型，本次已跳过</summary>
+              <ul>
+                {summary.skippedKeys.map((key) => (
+                  <li key={`${key.siteId}-${key.tokenId}`}>{key.siteName} / {key.tokenName || '主 Key'}（{key.message}）</li>
+                ))}
+              </ul>
+            </details>
+          </div>
+        )}
       </div>
     );
   };

@@ -39,6 +39,7 @@ function resolveGeminiNativeModelsUrl(baseUrl: string, apiToken: string): string
 
 export class GeminiAdapter extends StandardApiProviderAdapterBase {
   readonly platformName: string = 'gemini';
+  readonly preferNativeProbeModels = true;
 
   async detect(url: string): Promise<boolean> {
     const normalized = (url || '').toLowerCase();
@@ -49,32 +50,49 @@ export class GeminiAdapter extends StandardApiProviderAdapterBase {
     );
   }
 
-  async getModels(baseUrl: string, apiToken: string): Promise<string[]> {
-    const normalizedBase = normalizePlatformBaseUrl(baseUrl);
+  getModels(baseUrl: string, apiToken: string): Promise<string[]> {
+    return this.listModels(baseUrl, apiToken, false);
+  }
 
-    if (isOpenAiCompatGeminiBase(normalizedBase)) {
+  override getProbeModels(baseUrl: string, apiToken: string): Promise<string[]> {
+    return this.listModels(baseUrl, apiToken, true);
+  }
+
+  private async listModels(baseUrl: string, apiToken: string, liveCatalog: boolean): Promise<string[]> {
+    const normalizedBase = normalizePlatformBaseUrl(baseUrl);
+    const openAiCompatible = isOpenAiCompatGeminiBase(normalizedBase);
+
+    if (openAiCompatible) {
       const openAiModels = await this.fetchModelsFromStandardEndpoint({
         baseUrl: normalizedBase,
+        liveCatalog,
         headers: { Authorization: `Bearer ${apiToken}` },
         resolveUrl: resolveGeminiOpenAiModelsUrl,
       });
-      if (openAiModels.length > 0) return normalizeModelList(openAiModels);
+      if (liveCatalog || openAiModels.length > 0) return normalizeModelList(openAiModels);
     }
 
     try {
       const res = await this.fetchJson<any>(resolveGeminiNativeModelsUrl(normalizedBase, apiToken));
-      const nativeModels = (res?.models || [])
+      const rows = res?.models;
+      const nativeModels = normalizeModelList((rows || [])
         .map((m: any) => String(m?.name || '').trim())
-        .filter(Boolean);
-      if (nativeModels.length > 0) return normalizeModelList(nativeModels);
-    } catch {}
+        .filter(Boolean));
+      if (nativeModels.length > 0 || (liveCatalog && Array.isArray(rows) && rows.length === 0)) {
+        return nativeModels;
+      }
+      if (liveCatalog) throw new Error('invalid Gemini models payload');
+    } catch (error) {
+      if (liveCatalog && /\bHTTP (401|403)\b/.test(String(error))) throw error;
+    }
 
-    if (!isOpenAiCompatGeminiBase(normalizedBase)) {
+    if (!openAiCompatible) {
       const openAiModels = await this.fetchModelsFromStandardEndpoint({
         baseUrl: `${normalizedBase}/v1beta/openai`,
+        liveCatalog,
         headers: { Authorization: `Bearer ${apiToken}` },
       });
-      if (openAiModels.length > 0) return normalizeModelList(openAiModels);
+      return normalizeModelList(openAiModels);
     }
 
     return [];

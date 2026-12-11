@@ -97,6 +97,7 @@ vi.mock('./accountExtraConfig.js', () => ({
 }));
 
 vi.mock('./siteProxy.js', () => ({
+  withAdapterRequestSignal: (_signal: AbortSignal, run: () => Promise<unknown>) => run(),
   resolveChannelProxyUrl: (...args: unknown[]) => resolveChannelProxyUrlMock(...args),
   withAccountProxyOverride: (...args: unknown[]) => withAccountProxyOverrideMock(...args),
   withSiteRecordProxyRequestInit: (...args: unknown[]) => withSiteRecordProxyRequestInitMock(...args),
@@ -951,8 +952,100 @@ describe('discoverModelsForActiveProbe', () => {
    * an `account_tokens` row named `default`, so on an upgraded database this is the
    * NORMAL state rather than an edge case.
    */
+  describe('per-key live discovery', () => {
+    it('ignores historical catalogs when a key returns an authoritative empty list', async () => {
+      primeTables({ accounts: [account({ id: 1, apiToken: 'sk-empty' })], modelAvailability: [{ modelName: 'gpt-old' }] });
+      tokenCatalogFetchMock.mockResolvedValue(new Response(JSON.stringify({ data: [] }), { status: 200 }));
+      getModelsMock.mockResolvedValue(['gpt-management']);
+      const { discoverProbeKeysForActiveProbe } = await import('./modelProbeDiscoveryService.js');
+      await expect(discoverProbeKeysForActiveProbe({ siteId: 7, timeoutMs: 500 })).rejects.toMatchObject({ code: 'no_models' });
+      expect(getModelsMock).not.toHaveBeenCalled();
+      expect(selectAllMock.mock.calls.map(([table]) => table)).not.toContain('modelAvailability');
+    });
+
+    it('does not use an adapter catalog after a key is rejected, and keeps testing later keys', async () => {
+      primeTables({
+        accounts: [account({ id: 1, apiToken: 'sk-bad' })],
+        accountTokens: [{ id: 19, accountId: 1, name: 'working', token: 'sk-live', enabled: true, valueStatus: 'ready' }],
+        modelAvailability: [{ modelName: 'gpt-old' }],
+      });
+      tokenCatalogFetchMock.mockImplementation(async (_url: string, init: RequestInit) => (
+        (init.headers as Record<string, string>).authorization === 'Bearer sk-bad'
+          ? new Response('rejected', { status: 401 })
+          : new Response(JSON.stringify({ data: [{ id: 'gpt-live' }] }), { status: 200 })
+      ));
+      getAdapterMock.mockReturnValue({ platformName: 'native', getModels: getModelsMock, getProbeModels: getModelsMock });
+      getModelsMock.mockResolvedValue(['gpt-unrelated']);
+      const { discoverProbeKeysForActiveProbe } = await import('./modelProbeDiscoveryService.js');
+      const result = await discoverProbeKeysForActiveProbe({ siteId: 7, timeoutMs: 500 });
+      expect(result.models).toEqual(['gpt-live']);
+      expect(result.keys[0]).toMatchObject({ models: [], liveFailure: { kind: 'auth', status: 401 } });
+      expect(getModelsMock).not.toHaveBeenCalled();
+    });
+
+    it('uses a native model catalog for both keys on platforms that require their own auth format', async () => {
+      primeTables({
+        accounts: [account({ id: 1, apiToken: 'sk-native-main' })],
+        accountTokens: [{ id: 19, accountId: 1, name: 'other', token: 'sk-native-other', enabled: true, valueStatus: 'ready' }],
+      });
+      getAdapterMock.mockReturnValue({
+        platformName: 'native', preferNativeProbeModels: true, getModels: getModelsMock, getProbeModels: getModelsMock,
+      });
+      getModelsMock.mockResolvedValueOnce(['main-model']).mockResolvedValueOnce(['other-model']);
+      const { discoverProbeKeysForActiveProbe } = await import('./modelProbeDiscoveryService.js');
+      const result = await discoverProbeKeysForActiveProbe({ siteId: 7, timeoutMs: 500 });
+      expect(result.keys.map((key) => key.models)).toEqual([['main-model'], ['other-model']]);
+      expect(getModelsMock.mock.calls.map(([, credential]) => credential)).toEqual(['sk-native-main', 'sk-native-other']);
+      expect(tokenCatalogFetchMock).not.toHaveBeenCalled();
+    });
+
+    it('shares one budget across the token request and the adapter, and aborts the request signal', async () => {
+      vi.useFakeTimers();
+      try {
+        primeTables({ accounts: [account({ id: 1, apiToken: 'sk-slow' })], modelAvailability: [{ modelName: 'gpt-old' }] });
+        let requestSignal!: AbortSignal;
+        tokenCatalogFetchMock.mockImplementation((_url: string, init: RequestInit) => {
+          requestSignal = init.signal!;
+          return new Promise((resolve) => setTimeout(() => resolve(new Response('missing', { status: 404 })), 6_000));
+        });
+        getAdapterMock.mockReturnValue({ platformName: 'native', getModels: getModelsMock, getProbeModels: getModelsMock });
+        getModelsMock.mockImplementation(() => new Promise(() => {}));
+        const { discoverProbeKeysForActiveProbe } = await import('./modelProbeDiscoveryService.js');
+        const pending = discoverProbeKeysForActiveProbe({ siteId: 7, timeoutMs: 10_000 });
+        const rejected = expect(pending).rejects.toMatchObject({ code: 'no_models', liveFailure: { kind: 'timeout' } });
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(getModelsMock).toHaveBeenCalledTimes(1);
+        expect(requestSignal.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(4_000);
+        await rejected;
+        expect(requestSignal.aborted).toBe(true);
+        expect(selectAllMock.mock.calls.map(([table]) => table)).not.toContain('modelAvailability');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('returns at the deadline even when building the proxy request never resolves', async () => {
+      vi.useFakeTimers();
+      try {
+        primeTables({ accounts: [account({ id: 1, apiToken: 'sk-slow' })] });
+        withResolvedProxyRequestInitMock.mockImplementation(() => new Promise(() => {}));
+        const { discoverProbeKeysForActiveProbe } = await import('./modelProbeDiscoveryService.js');
+        const pending = discoverProbeKeysForActiveProbe({ siteId: 7, timeoutMs: 10_000 });
+        const rejected = expect(pending).rejects.toMatchObject({ liveFailure: { kind: 'timeout' } });
+        await vi.advanceTimersByTimeAsync(10_000);
+        await rejected;
+        expect(tokenCatalogFetchMock).not.toHaveBeenCalled();
+        expect(getModelsMock).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   describe('per-key selection', () => {
     it('merges an account token whose value is the primary key, and names it in the notes', async () => {
+      tokenCatalogFetchMock.mockImplementation(async () => new Response(JSON.stringify({ data: [{ id: 'gpt-live' }] })));
       primeTables({
         accounts: [account({ id: 1, apiToken: 'sk-shared' })],
         accountTokens: [
@@ -975,6 +1068,7 @@ describe('discoverModelsForActiveProbe', () => {
     it('keeps a distinct token that merely belongs to the same account', async () => {
       // Paired with the case above so the dedupe cannot pass by dropping every token:
       // two different values are two keys, whatever account they hang off.
+      tokenCatalogFetchMock.mockImplementation(async () => new Response(JSON.stringify({ data: [{ id: 'gpt-live' }] })));
       primeTables({
         accounts: [account({ id: 1, apiToken: 'sk-primary' })],
         accountTokens: [

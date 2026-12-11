@@ -4,6 +4,7 @@ import {
   CheckinResult,
   BalanceInfo,
   CreateApiTokenOptions,
+  isReportedBalanceValue,
   SubscriptionPlanSummary,
   SubscriptionSummary,
   type SiteAnnouncement,
@@ -26,6 +27,7 @@ function normalizeBaseUrl(baseUrl: string): string {
  */
 export class Sub2ApiAdapter extends BasePlatformAdapter {
   readonly platformName = 'sub2api';
+  readonly supportsBalanceRefresh = true;
 
   private roundCurrency(value: number): number {
     return Math.round(value * 1_000_000) / 1_000_000;
@@ -428,14 +430,15 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return [];
   }
 
-  private extractModelIds(payload: any): string[] {
+  private extractModelIds(payload: any): string[] | null {
     const source = payload?.data ?? payload;
     const rawModels = (() => {
       if (Array.isArray(source)) return source;
       if (Array.isArray(source?.items)) return source.items;
       if (Array.isArray(source?.models)) return source.models;
-      return [];
+      return null;
     })();
+    if (!rawModels) return null;
 
     const models = rawModels
       .map((item: any) => (typeof item === 'string' ? item : item?.id ?? item?.name))
@@ -517,20 +520,26 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return [];
   }
 
-  private async fetchModelsByToken(baseUrl: string, token: string): Promise<string[]> {
+  private async fetchModelsByToken(baseUrl: string, token: string, liveCatalog = false): Promise<string[]> {
     const authToken = this.normalizeTokenKeyForCompare(token);
     if (!authToken) return [];
 
+    let lastError: unknown;
     for (const url of this.resolveModelEndpoints(baseUrl)) {
       try {
         const res = await this.fetchJson<any>(url, {
           headers: { Authorization: `Bearer ${authToken}` },
         });
         const models = this.extractModelIds(res);
-        if (models.length > 0) return models;
-      } catch {}
+        if (models && (liveCatalog || models.length > 0)) return models;
+        lastError = new Error('invalid Sub2API models payload');
+      } catch (error) {
+        if (liveCatalog && /\bHTTP (401|403)\b/.test(String(error))) throw error;
+        lastError = error;
+      }
     }
 
+    if (liveCatalog && lastError) throw lastError;
     return [];
   }
 
@@ -648,6 +657,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     username: string;
     email: string;
     balance: number;
+    balanceReported: boolean;
   }> {
     const endpoint = '/api/v1/auth/me';
     const res = await this.fetchJson<any>(`${baseUrl}${endpoint}`, {
@@ -671,6 +681,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       username: typeof data.username === 'string' ? data.username : '',
       email: typeof data.email === 'string' ? data.email : '',
       balance: Number.isFinite(balance) ? balance : 0,
+      balanceReported: isReportedBalanceValue(data.balance),
     };
   }
 
@@ -1004,11 +1015,18 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       balance: quotaValue / 500000,
       used: 0,
       quota: quotaValue / 500000,
+      ...(!user.balanceReported && { balanceReported: false as const }),
       subscriptionSummary,
     };
   }
 
   // --- Models: Standard OpenAI-compatible endpoint ---
+  readonly preferNativeProbeModels = true;
+
+  getProbeModels(baseUrl: string, token: string): Promise<string[]> {
+    return this.fetchModelsByToken(baseUrl, token, true);
+  }
+
   async getModels(baseUrl: string, apiToken: string): Promise<string[]> {
     const normalizedBase = normalizeBaseUrl(baseUrl);
     const managementBase = this.resolveManagementBaseUrl(normalizedBase);

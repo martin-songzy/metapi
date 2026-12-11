@@ -54,6 +54,25 @@ describe('parseModelProbeConfigPayload', () => {
     expect(configService.MODEL_PROBE_MAX_MAX_TOKENS).toBe(4_096);
   });
 
+  it('accepts only integer modelListTimeoutSec values within the config service bounds', { timeout: 15_000 }, async () => {
+    const { MODEL_PROBE_MIN_MODEL_LIST_TIMEOUT_SEC, MODEL_PROBE_MAX_MODEL_LIST_TIMEOUT_SEC } =
+      await import('../services/modelProbeConfigService.js');
+    expect(MODEL_PROBE_MIN_MODEL_LIST_TIMEOUT_SEC).toBe(1);
+    expect(MODEL_PROBE_MAX_MODEL_LIST_TIMEOUT_SEC).toBe(60);
+    for (const modelListTimeoutSec of [MODEL_PROBE_MIN_MODEL_LIST_TIMEOUT_SEC, MODEL_PROBE_MAX_MODEL_LIST_TIMEOUT_SEC]) {
+      expect(parseModelProbeConfigPayload({ modelListTimeoutSec })).toEqual({
+        success: true,
+        data: { modelListTimeoutSec },
+      });
+    }
+    for (const modelListTimeoutSec of [0, 61, 1.5, '10', null]) {
+      expect(parseModelProbeConfigPayload({ modelListTimeoutSec })).toMatchObject({
+        success: false,
+        error: expect.stringContaining('modelListTimeoutSec'),
+      });
+    }
+  });
+
   it('accepts an empty object, which the service then treats as a full reset to defaults', () => {
     // Every field is optional here, but saveModelProbeConfig replaces the whole
     // config rather than merging, so an API route must spread a patch over the

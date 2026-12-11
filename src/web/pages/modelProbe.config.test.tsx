@@ -63,6 +63,7 @@ function buildConfig(overrides: Record<string, unknown> = {}) {
     errorKeywords: ['no available channel'],
     siteConcurrency: 3,
     modelConcurrency: 2,
+    modelListTimeoutSec: 10,
     timeoutMs: 15_000,
     maxTokens: 77,
     syncToRouting: false,
@@ -81,6 +82,8 @@ const PRODUCTION_LIMITS = {
   maxSiteConcurrency: 10,
   minModelConcurrency: 1,
   maxModelConcurrency: 8,
+  minModelListTimeoutSec: 1,
+  maxModelListTimeoutSec: 60,
   minTimeoutMs: 3_000,
   maxTimeoutMs: 60_000,
   minMaxTokens: 1,
@@ -99,6 +102,8 @@ function buildLimits(overrides: Record<string, unknown> = {}) {
     maxSiteConcurrency: 7,
     minModelConcurrency: 2,
     maxModelConcurrency: 6,
+    minModelListTimeoutSec: 2,
+    maxModelListTimeoutSec: 48,
     minTimeoutMs: 4_000,
     maxTimeoutMs: 41_000,
     minMaxTokens: 2,
@@ -589,6 +594,7 @@ describe('ModelProbe global configuration panel', () => {
         errorKeywords: ['no available channel'],
         siteConcurrency: 3,
         modelConcurrency: 2,
+        modelListTimeoutSec: 10,
         timeoutMs: 15_000,
         maxTokens: 77,
         syncToRouting: false,
@@ -638,6 +644,37 @@ describe('ModelProbe global configuration panel', () => {
       expect((await saveWith(root.root, 'model-probe-site-concurrency', '0')).siteConcurrency).toBe(2);
       expect((await saveWith(root.root, 'model-probe-model-concurrency', '99')).modelConcurrency).toBe(6);
       expect((await saveWith(root.root, 'model-probe-model-concurrency', '1')).modelConcurrency).toBe(2);
+    } finally {
+      root.unmount();
+    }
+  });
+
+  it('edits and saves the model list timeout in seconds independently of the probe timeout', async () => {
+    const root = await renderPage();
+    try {
+      const input = findByTestId(root.root, 'model-probe-model-list-timeout');
+      const label = root.root.find((node) => node.type === 'label' && node.props.htmlFor === input.props.id);
+      expect(collectText(label)).toBe('获取模型列表超时（秒）');
+      expect(input.props).toMatchObject({ type: 'number', value: '10', min: 2, max: 48, step: 1 });
+
+      expect(await saveWith(root.root, 'model-probe-model-list-timeout', '26')).toMatchObject({
+        modelListTimeoutSec: 26,
+        timeoutMs: 15_000,
+      });
+      expect(input.props.value).toBe('26');
+    } finally {
+      root.unmount();
+    }
+  });
+
+  it('clamps the model list timeout to the server limits and preserves the saved value when cleared', async () => {
+    const root = await renderPage();
+    try {
+      const inputId = 'model-probe-model-list-timeout';
+      expect((await saveWith(root.root, inputId, '99')).modelListTimeoutSec).toBe(48);
+      expect((await saveWith(root.root, inputId, '0')).modelListTimeoutSec).toBe(2);
+      expect((await saveWith(root.root, inputId, '17.5')).modelListTimeoutSec).toBe(17);
+      expect((await saveWith(root.root, inputId, '')).modelListTimeoutSec).toBe(17);
     } finally {
       root.unmount();
     }

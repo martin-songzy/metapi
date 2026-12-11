@@ -19,23 +19,33 @@ function resolveOpenAiCompatibleBaseUrl(baseUrl: string): string | null {
 
 export class ClaudeAdapter extends StandardApiProviderAdapterBase {
   readonly platformName = 'claude';
+  readonly preferNativeProbeModels = true;
 
   async detect(url: string): Promise<boolean> {
     const normalized = (url || '').toLowerCase();
     return normalized.includes('api.anthropic.com') || normalized.includes('anthropic.com/v1');
   }
 
-  async getModels(baseUrl: string, apiToken: string): Promise<string[]> {
+  getModels(baseUrl: string, apiToken: string): Promise<string[]> {
+    return this.listModels(baseUrl, apiToken, false);
+  }
+
+  override getProbeModels(baseUrl: string, apiToken: string): Promise<string[]> {
+    return this.listModels(baseUrl, apiToken, true);
+  }
+
+  private async listModels(baseUrl: string, apiToken: string, liveCatalog: boolean): Promise<string[]> {
     const openAiCompatibleBaseUrl = resolveOpenAiCompatibleBaseUrl(baseUrl);
     try {
       const claudeModels = await this.fetchModelsFromStandardEndpoint({
         baseUrl,
+        liveCatalog,
         headers: {
           'x-api-key': apiToken,
           'anthropic-version': CLAUDE_DEFAULT_ANTHROPIC_VERSION,
         },
       });
-      if (claudeModels.length > 0) return claudeModels;
+      if (liveCatalog || claudeModels.length > 0) return claudeModels;
     } catch (error) {
       if (!openAiCompatibleBaseUrl) throw error;
     }
@@ -44,6 +54,7 @@ export class ClaudeAdapter extends StandardApiProviderAdapterBase {
 
     return this.fetchModelsFromStandardEndpoint({
       baseUrl: openAiCompatibleBaseUrl,
+      liveCatalog,
       headers: { Authorization: `Bearer ${apiToken}` },
     });
   }

@@ -818,6 +818,7 @@ export type ModelProbeConfig = {
   siteConcurrency: number;
   /** How many MODELS within one site are probed at the same time. */
   modelConcurrency: number;
+  modelListTimeoutSec: number;
   timeoutMs: number;
   maxTokens: number;
   syncToRouting: boolean;
@@ -828,6 +829,8 @@ export type ModelProbeConfigLimits = {
   maxSiteConcurrency: number;
   minModelConcurrency: number;
   maxModelConcurrency: number;
+  minModelListTimeoutSec: number;
+  maxModelListTimeoutSec: number;
   minTimeoutMs: number;
   maxTimeoutMs: number;
   minMaxTokens: number;
@@ -916,6 +919,15 @@ export type ModelProbePreviewKey = {
   skipReason: string | null;
   discoveredCount: number;
   modelCount: number;
+  discoverySkip?: string;
+};
+
+export type ModelProbeSkippedKey = {
+  siteId: number;
+  siteName: string;
+  tokenId: number;
+  tokenName: string;
+  message: string;
 };
 
 export type ModelProbeSkippedSite = {
@@ -923,6 +935,7 @@ export type ModelProbeSkippedSite = {
   siteName: string;
   code: string;
   message: string;
+  failedKeys?: Array<Pick<ModelProbeSkippedKey, 'tokenId' | 'tokenName' | 'message'>>;
 };
 
 export type ModelProbeInvalidPattern = {
@@ -1090,6 +1103,8 @@ export type ModelProbeResultsResponse = {
 export type ModelProbeBalanceRefresh = {
   accounts: Array<{
     accountId: number;
+    accountUsername?: string | null;
+    siteRepresentative?: true;
     siteId: number;
     status: 'refreshed' | 'failed' | 'skipped';
     balance: number | null;
@@ -1110,6 +1125,7 @@ export type ModelProbeRunSummary = {
   disabled: number;
   routingSynced: boolean;
   skippedSites: ModelProbeSkippedSite[];
+  skippedKeys?: ModelProbeSkippedKey[];
   invalidPatterns: ModelProbeInvalidPattern[];
   /**
    * True when the operator stopped the sweep before it worked through its

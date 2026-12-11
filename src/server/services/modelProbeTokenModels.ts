@@ -32,11 +32,12 @@ export function parseTokenModelsPayload(payload: unknown): string[] | null {
       ? (payload as { data: unknown[] }).data
       : null);
   if (!entries) return null;
+  if (entries.length === 0) return [];
 
   const names: string[] = [];
   for (const entry of entries) {
     if (typeof entry === 'string') {
-      names.push(entry);
+      if (entry.trim()) names.push(entry);
       continue;
     }
     if (typeof entry !== 'object' || entry === null) continue;
@@ -45,7 +46,7 @@ export function parseTokenModelsPayload(payload: unknown): string[] | null {
       .find((candidate): candidate is string => typeof candidate === 'string' && candidate.trim().length > 0);
     if (identifier) names.push(identifier);
   }
-  return names;
+  return names.length > 0 ? names : null;
 }
 
 /**
@@ -75,12 +76,19 @@ type TokenModelsRequestInit = {
 export type FetchLike = (
   url: string,
   init?: TokenModelsRequestInit,
-) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
+) => Promise<{
+  ok: boolean;
+  status: number;
+  text: () => Promise<string>;
+  body?: { cancel: () => Promise<void> } | null;
+}>;
 
 export async function fetchTokenAccessibleModels(input: {
   baseUrl: string;
   credential: string;
   timeoutMs: number;
+  signal?: AbortSignal;
+  onFailure?: (error: unknown) => void;
   /** Installs proxy/auth extras onto the request init before fetch. Optional. */
   buildRequestInit?: (init: TokenModelsRequestInit) => unknown | Promise<unknown>;
   fetchImpl?: FetchLike;
@@ -102,30 +110,33 @@ export async function fetchTokenAccessibleModels(input: {
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     const controller = new AbortController();
-    timer = setTimeout(() => controller.abort(new Error('token model catalog timeout')), Math.max(1, input.timeoutMs));
-    timer.unref?.();
-
+    const signal = input.signal ?? controller.signal;
+    if (!input.signal) {
+      timer = setTimeout(() => controller.abort(new Error('token model catalog timeout')), Math.max(1, input.timeoutMs));
+      timer.unref?.();
+    }
+    signal.throwIfAborted();
     const baseInit: TokenModelsRequestInit = {
       method: 'GET',
       headers: { authorization: `Bearer ${credential}` },
-      signal: controller.signal,
+      signal,
     };
     const requestInit = input.buildRequestInit
       ? await input.buildRequestInit(baseInit)
       : baseInit;
 
+    signal.throwIfAborted();
     const response = await doFetch(url, requestInit as TokenModelsRequestInit);
-    if (!response.ok) return null;
-
-    const text = await response.text();
-    let payload: unknown;
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      return null;
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw new Error(`HTTP ${response.status}`);
     }
-    return parseTokenModelsPayload(payload);
-  } catch {
+
+    const catalog = parseTokenModelsPayload(JSON.parse(await response.text()));
+    if (catalog === null) throw new Error('invalid token models payload');
+    return catalog;
+  } catch (error) {
+    input.onFailure?.(error);
     return null;
   } finally {
     if (timer) clearTimeout(timer);

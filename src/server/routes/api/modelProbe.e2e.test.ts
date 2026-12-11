@@ -44,6 +44,8 @@ type UpstreamReply = { status: number; body: string; delayMs?: number };
 let upstreamRequests: UpstreamRequestRecord[] = [];
 /** Model ids the fake relay serves from GET /v1/models. */
 let upstreamModels: string[] = [];
+let catalogRejectedKeys = new Set<string>();
+let slowCatalogBody: { authorization: string; onClose: () => void } | undefined;
 /** Decides the reply to a probe POST. Overridden per test. */
 let probeResponder: (record: UpstreamRequestRecord) => UpstreamReply = () => ({
   status: 200,
@@ -104,7 +106,17 @@ function startFakeUpstream(): Promise<Server> {
       upstreamRequests.push(record);
 
       if (record.method === 'GET' && record.path === '/v1/models') {
+        if (catalogRejectedKeys.has(record.authorization)) {
+          response.writeHead(401, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ error: 'invalid key' }));
+          return;
+        }
         response.writeHead(200, { 'content-type': 'application/json' });
+        if (slowCatalogBody?.authorization === record.authorization) {
+          response.on('close', slowCatalogBody.onClose);
+          response.write('{"data":[');
+          return;
+        }
         response.end(JSON.stringify({ data: upstreamModels.map((id) => ({ id })) }));
         return;
       }
@@ -302,6 +314,8 @@ describe('active model probe end to end', () => {
 
     upstreamRequests = [];
     upstreamModels = [];
+    catalogRejectedKeys = new Set();
+    slowCatalogBody = undefined;
     probeResponder = () => chatOk();
     server.config.proxyRoutingEnabled = false;
   });
@@ -362,6 +376,70 @@ describe('active model probe end to end', () => {
     expect(hiddenRun.payload.available).toEqual([]);
     expect(upstreamRequests).toEqual([]);
   }, 60_000);
+
+  it('skips a rejected key without returning its earlier supported result in the remote run', async () => {
+    const siteId = await insertSite({ slug: 'partial', name: 'partial-site', probeEndpointType: 'chat' });
+    const accountId = await insertAccount(siteId);
+    await server.db.insert(server.schema.accountTokens).values({
+      accountId, name: 'working', token: 'sk-working-e2e', enabled: true, valueStatus: 'ready',
+    }).run();
+    upstreamModels = ['gpt-live'];
+    await putConfig({ interestPatterns: ['^gpt-live$'], modelListTimeoutSec: 1 });
+
+    const first = await runProbe({ siteIds: [siteId] });
+    expect(first.result).toMatchObject({ probed: 2, supported: 2 });
+    expect(first.result).not.toHaveProperty('results');
+    upstreamRequests = [];
+    catalogRejectedKeys.add(`Bearer ${PROBE_CREDENTIAL}`);
+
+    const run = await api('POST', '/api/remote-probe/run', { siteIds: [siteId], timeout: 10_000 });
+    expect(run.status).toBe(200);
+    expect(run.payload.summary).toMatchObject({ totalProbed: 1, supported: 1 });
+    expect(run.payload.available).toEqual([expect.objectContaining({ keyName: 'working', modelName: 'gpt-live' })]);
+    expect(run.payload.skippedKeys).toEqual([expect.objectContaining({ siteId, message: '上游拒绝了此凭据' })]);
+    expect(probePosts().map((request) => request.authorization)).toEqual(['Bearer sk-working-e2e']);
+    expect(await listResults()).toHaveLength(2);
+
+    catalogRejectedKeys.add('Bearer sk-working-e2e');
+    upstreamRequests = [];
+    const preview = await api('POST', '/api/model-probe/preview', { siteIds: [siteId] });
+    expect(preview.payload.preview.skipped).toEqual([expect.objectContaining({
+      siteId,
+      failedKeys: [
+        expect.objectContaining({ message: '上游拒绝了此凭据' }),
+        expect.objectContaining({ tokenName: 'working', message: '上游拒绝了此凭据' }),
+      ],
+    })]);
+    const empty = await api('POST', '/api/remote-probe/run', { siteIds: [siteId], timeout: 10_000 });
+    expect(empty.payload.summary.totalProbed).toBe(0);
+    expect(empty.payload.available).toEqual([]);
+    expect(empty.payload.skippedKeys).toEqual(preview.payload.preview.skipped[0].failedKeys.map((key: object) => ({
+      ...key, siteId, siteName: 'partial-site',
+    })));
+    expect(probePosts()).toEqual([]);
+  }, 60_000);
+
+  it('aborts a catalog body that stalls and still previews the next key', async () => {
+    const siteId = await insertSite({ slug: 'slow', name: 'slow-catalog-site', probeEndpointType: 'chat' });
+    const accountId = await insertAccount(siteId);
+    await server.db.insert(server.schema.accountTokens).values({
+      accountId, name: 'working', token: 'sk-working-e2e', enabled: true, valueStatus: 'ready',
+    }).run();
+    upstreamModels = ['gpt-live'];
+    await putConfig({ interestPatterns: ['^gpt-live$'], modelListTimeoutSec: 1 });
+    let bodyClosed = false;
+    slowCatalogBody = { authorization: `Bearer ${PROBE_CREDENTIAL}`, onClose: () => { bodyClosed = true; } };
+
+    const preview = await api('POST', '/api/model-probe/preview', { siteIds: [siteId] });
+    expect(preview.status).toBe(200);
+    expect(preview.payload.preview.totalModels).toBe(1);
+    expect(preview.payload.preview.sites[0].keys).toMatchObject([
+      { isPrimary: true, modelCount: 0, discoverySkip: '获取模型列表超时' },
+      { tokenName: 'working', modelCount: 1 },
+    ]);
+    expect(bodyClosed).toBe(true);
+    expect(probePosts()).toEqual([]);
+  }, 10_000);
 
   // Property 1.
   it('keeps the global probe config across a server restart', async () => {

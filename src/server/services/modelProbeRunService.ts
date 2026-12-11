@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql, type Column, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, or, sql, type Column, type SQL } from 'drizzle-orm';
 
 import { config } from '../config.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -19,6 +19,7 @@ import {
   type ModelProbeConfig,
 } from './modelProbeConfigService.js';
 import {
+  describeModelCatalogFailure,
   discoverProbeKeysForActiveProbe,
   ModelProbeDiscoveryError,
   PRIMARY_PROBE_TOKEN_ID,
@@ -154,11 +155,8 @@ export function modelProbeAuthorizedTargetCeiling(authorizedTargetCount: number)
 }
 
 /**
- * Model-list discovery is a plain management read (one GET per site, the same
- * call a normal model refresh makes), not probe traffic, so it does not share the
- * deliberately-1 probe concurrency. The floor keeps a preview over a dozen sites
- * from serializing into minutes of waiting. Sites are unique per (platform, url),
- * so these requests fan out across different upstreams rather than bursting at one.
+ * Catalog reads fan out across different sites, with a separate floor from
+ * the model-request pool. Each site reads its key catalogs sequentially.
  */
 const DISCOVERY_MIN_CONCURRENCY = 4;
 
@@ -236,24 +234,20 @@ export type ModelProbeSkippedSite = {
   code: ModelProbeSkipCode;
   /** May embed upstream prose — see MODEL_PROBE_UPSTREAM_TEXT_FIELDS. */
   message: string;
+  failedKeys?: Array<Pick<ModelProbeSkippedKey, 'tokenId' | 'tokenName' | 'message'>>;
 };
 
 export type ModelProbePreviewSite = {
   siteId: number;
   siteName: string;
   source: ModelProbeDiscoverySource;
-  /** False whenever models came from cache: the credential was never proven. */
+  /** Whether the primary key returned a nonempty live catalog. */
   credentialVerified: boolean;
   /**
    * How many of this site's probable keys fetched a live catalog of their own.
    *
-   * Needed because every other site-scoped field here describes the PRIMARY key
-   * only (see the `DiscoveryOutcome` doc comment for why that asymmetry is
-   * deliberate). When the primary falls back to cache but a secondary key is live,
-   * `credentialVerified` is false and `liveFailure` is set, yet the site is not
-   * actually unreachable and `models` is a real union — reporting that as a flat
-   * failure sent operators to the connection page, where the same site refreshed
-   * fine. The badge uses this to say "primary failed, another key is live" instead.
+   * A failed primary can coexist with a live secondary key. The preview uses
+   * these counts to display that distinction alongside the union of live models.
    */
   liveKeyCount: number;
   /** Probable keys for this site, i.e. the denominator of `liveKeyCount`. */
@@ -278,10 +272,11 @@ export type ModelProbePreviewKey = {
   tokenId: number;
   tokenName: string;
   isPrimary: boolean;
-  /** Null when this key will be probed; a reason when it will be skipped. */
+  /** Reason for an ineligible credential prior to discovery, if any. */
   skipReason: ProbeKeySkipReason | null;
   discoveredCount: number;
   modelCount: number;
+  discoverySkip?: string;
 };
 
 export type ModelProbePreview = {
@@ -307,6 +302,9 @@ export type ModelProbePreview = {
 export type ModelProbeBalanceRefresh = {
   accounts: Array<{
     accountId: number;
+    accountUsername?: string | null;
+    /** True when this entry also represents the site for rows from other accounts. */
+    siteRepresentative?: true;
     siteId: number;
     status: 'refreshed' | 'failed' | 'skipped';
     /** Only a refreshed entry contains this run's balance snapshot (including zero). */
@@ -316,8 +314,21 @@ export type ModelProbeBalanceRefresh = {
   }>;
 };
 
+export type ModelProbeRunResult = Pick<ModelProbeResultView,
+  'siteId' | 'siteName' | 'accountId' | 'balance' | 'tokenName' | 'isPrimary' |
+  'modelName' | 'status' | 'latencyMs' | 'checkedAt'>;
+
+export type ModelProbeSkippedKey = {
+  siteId: number;
+  siteName: string;
+  tokenId: number;
+  tokenName: string;
+  message: string;
+};
+
 export type ModelProbeRunSummary = {
   balanceRefresh: ModelProbeBalanceRefresh;
+  results: ModelProbeRunResult[];
   siteCount: number;
   probed: number;
   supported: number;
@@ -327,6 +338,7 @@ export type ModelProbeRunSummary = {
   disabled: number;
   routingSynced: boolean;
   skippedSites: ModelProbeSkippedSite[];
+  skippedKeys: ModelProbeSkippedKey[];
   invalidPatterns: InvalidInterestPattern[];
   /**
    * True when an operator stopped the sweep. The counters then describe a PARTIAL
@@ -681,7 +693,7 @@ async function discoverAcrossSites(input: {
       try {
         const discovery = await discoverProbeKeysForActiveProbe({
           siteId: site.id,
-          timeoutMs: input.probeConfig.timeoutMs,
+          timeoutMs: input.probeConfig.modelListTimeoutSec * 1_000,
         });
 
         // The primary key is first by construction (`selectProbeKeys` builds it
@@ -710,18 +722,20 @@ async function discoverAcrossSites(input: {
           source: primary?.source ?? 'live',
           discovered: discovery.models,
           models: discovery.models.filter((modelName) => matchesInterest(modelName, input.interestPatterns)),
-          liveFailure: primary?.source === 'cached' ? (primary?.liveFailure ?? null) : null,
+          liveFailure: primary?.liveFailure ?? null,
           notes: primary?.notes ?? [],
           keys,
         };
         outcomes.set(site.id, outcome);
         input.onSite?.(outcome);
       } catch (error) {
+        const discoveryError = error instanceof ModelProbeDiscoveryError ? error : null;
         const skip: ModelProbeSkippedSite = {
           siteId: site.id,
           siteName: site.name,
-          code: error instanceof ModelProbeDiscoveryError ? error.code : 'discovery_failed',
+          code: discoveryError?.code ?? 'discovery_failed',
           message: error instanceof Error ? error.message : '模型发现失败',
+          ...(discoveryError?.failedKeys.length ? { failedKeys: discoveryError.failedKeys } : {}),
         };
         skipped.set(site.id, skip);
         input.onSkip?.(skip);
@@ -773,6 +787,11 @@ function countSiteProbeTargets(outcome: DiscoveryOutcome): number {
   );
 }
 
+function keyDiscoverySkip(key: DiscoveryKeyOutcome): string | undefined {
+  if (key.skipReason || key.discovered.length > 0) return undefined;
+  return describeModelCatalogFailure(key.liveFailure);
+}
+
 export async function previewActiveModelProbe(input?: { siteIds?: number[] }): Promise<ModelProbePreview> {
   const probeConfig = await loadModelProbeConfig();
   // Invalid entries are quarantined, not thrown: one bad regex must not blind the
@@ -791,7 +810,7 @@ export async function previewActiveModelProbe(input?: { siteIds?: number[] }): P
     siteId: outcome.site.id,
     siteName: outcome.site.name,
     source: outcome.source,
-    credentialVerified: outcome.source === 'live',
+    credentialVerified: outcome.keys[0]?.source === 'live' && outcome.keys[0].discovered.length > 0,
     liveKeyCount: countSiteLiveKeys(outcome),
     probableKeyCount: outcome.keys.filter(isProbableDiscoveryKey).length,
     discoveredCount: outcome.discovered.length,
@@ -804,6 +823,7 @@ export async function previewActiveModelProbe(input?: { siteIds?: number[] }): P
       skipReason: key.skipReason,
       discoveredCount: key.discovered.length,
       modelCount: isProbableDiscoveryKey(key) ? key.models.length : 0,
+      discoverySkip: keyDiscoverySkip(key),
     })),
     liveFailure: outcome.liveFailure,
     notes: outcome.notes,
@@ -919,8 +939,7 @@ async function runActiveModelProbe(
     onSite: (outcome) => {
       log(
         `站点 ${outcome.site.name}：发现 ${outcome.discovered.length} 个模型，`
-        + `命中兴趣正则 ${outcome.models.length} 个`
-        + (outcome.source === 'cached' ? '（来自缓存，凭据未经验证）' : ''),
+        + `命中兴趣正则 ${outcome.models.length} 个`,
       );
       // Per-key breakdown, logged even when a key contributes nothing: "this key
       // reached no models" and "this key was never asked" are different facts and
@@ -929,6 +948,11 @@ async function runActiveModelProbe(
         const label = describeProbeKey(key, outcome.keys);
         if (key.skipReason) {
           log(`  ${label}：跳过（${describeProbeKeySkip(key.skipReason)}）`);
+          continue;
+        }
+        const discoverySkip = keyDiscoverySkip(key);
+        if (discoverySkip) {
+          log(`  ${label}：本次跳过，${discoverySkip}`);
           continue;
         }
         log(`  ${label}：发现 ${key.discovered.length} 个模型，命中 ${key.models.length} 个`);
@@ -954,6 +978,13 @@ async function runActiveModelProbe(
   }
 
   const skippedSites = [...siteSkips, ...discoverySkips];
+  const skippedKeys = outcomes.flatMap(({ site, keys }) => keys.flatMap((key) => {
+    const message = keyDiscoverySkip(key);
+    return message ? [{ siteId: site.id, siteName: site.name, tokenId: key.tokenId, tokenName: key.tokenName, message }] : [];
+  }));
+  for (const { siteId, siteName, failedKeys } of discoverySkips) {
+    for (const key of failedKeys ?? []) skippedKeys.push({ siteId, siteName, ...key });
+  }
   // Both guards run before the first probe, so a refusal costs nothing. The cap
   // is checked first: it is the absolute ceiling, and its message tells the
   // operator to narrow the regex, which is the more useful instruction when a set
@@ -1034,6 +1065,7 @@ async function runActiveModelProbe(
     account: AccountRow;
     modelName: string;
     status: RuntimeModelProbeStatus;
+    result: ModelProbeRunResult;
     /**
      * Only a primary-key verdict may reach `model_availability`. An additional
      * key is a discovery axis that carries no proxy traffic, so its `unsupported`
@@ -1166,7 +1198,7 @@ async function runActiveModelProbe(
     // (site_id, model_name), so writing additional keys there would have them
     // overwrite each other and leave the last-finished key's verdict standing in
     // for the site — the exact ambiguity the per-key table removes.
-    await upsertModelProbeKeyResult({
+    const checkedAt = await upsertModelProbeKeyResult({
       siteId: site.id,
       accountId: account.id,
       tokenId: target.key.tokenId,
@@ -1204,6 +1236,18 @@ async function runActiveModelProbe(
       modelName: target.modelName,
       status,
       isPrimary: target.key.isPrimary,
+      result: {
+        siteId: site.id,
+        siteName: site.name,
+        accountId: account.id,
+        balance: account.balance,
+        tokenName: target.key.tokenName,
+        isPrimary: target.key.isPrimary,
+        modelName: target.modelName,
+        status,
+        latencyMs,
+        checkedAt,
+      },
     });
     log(
       `${site.name} / ${describeProbeKey(target.key, target.discovery.keys)} / ${target.modelName}：${status}`
@@ -1273,39 +1317,13 @@ async function runActiveModelProbe(
     log(`${unsupported.length} 个模型在取消前判定为 unsupported，但本次已取消，不会同步到路由`);
   }
 
-  // Wait until every model request has settled so its cost can be included.
-  // Deduplicate actual probes, never discovery-only or cancelled targets.
-  const balanceRefresh: ModelProbeBalanceRefresh = { accounts: [] };
-  const probedAccounts = new Map(probeOutcomes.map(({ account }) => [account.id, account]));
-  if (probedAccounts.size > 0) log(`模型探测已结束，正在刷新 ${probedAccounts.size} 个账号的余额`);
-  for (const account of probedAccounts.values()) {
-    const entry: ModelProbeBalanceRefresh['accounts'][number] = {
-      accountId: account.id,
-      siteId: account.siteId,
-      status: 'failed',
-      balance: null,
-      refreshedAt: null,
-      reason: '余额刷新失败，显示历史金额',
-    };
-    try {
-      const result = await refreshBalance(account.id);
-      if (result && 'skipped' in result && result.skipped) {
-        entry.status = 'skipped';
-        entry.reason = result.reason === 'proxy_only'
-          ? '该连接不支持刷新余额，显示历史金额'
-          : '站点已禁用，余额未刷新，显示历史金额';
-      } else if (result && Number.isFinite(result.balance)) {
-        entry.status = 'refreshed';
-        entry.balance = result.balance;
-        entry.refreshedAt = new Date().toISOString();
-        entry.reason = null;
-      }
-    } catch {
-      // Upstream errors can include credentials; expose only our own safe prose.
-    }
-    balanceRefresh.accounts.push(entry);
-    log(`账号 ${account.id}：${entry.status === 'refreshed' ? '余额已刷新' : entry.reason}`);
-  }
+  // Wait for model requests and their costs before reading each site's balance.
+  const probedAccounts = new Map(probeOutcomes.map(({ site, account }) => [site.id, account]));
+  const balanceAccounts = outcomes.flatMap(({ site }) => {
+    const account = probedAccounts.get(site.id);
+    return account ? [account] : [];
+  });
+  const balanceRefresh = await refreshProbedSiteBalances(balanceAccounts, probeConfig.siteConcurrency, log);
 
   log(
     (cancelled ? '已取消：' : '完成：')
@@ -1338,10 +1356,73 @@ async function runActiveModelProbe(
     disabled: sync.disabled,
     routingSynced: sync.routingSynced,
     skippedSites,
+    skippedKeys,
     invalidPatterns: invalid,
     cancelled,
     remaining,
+    results: probeOutcomes.map(({ result }) => result),
   };
+}
+
+/** Balance requests share the site limit, with a small cap for management APIs. */
+async function refreshProbedSiteBalances(
+  accounts: AccountRow[],
+  siteConcurrency: number,
+  log: (message: string) => void,
+): Promise<ModelProbeBalanceRefresh> {
+  if (accounts.length > 0) log(`模型探测已结束，正在刷新 ${accounts.length} 个站点的余额`);
+  const bySite = new Map<number, ModelProbeBalanceRefresh['accounts'][number]>();
+  await mapWithConcurrency(accounts, Math.min(siteConcurrency, 5), async (primary) => {
+    let entry = await tryProbeBalance(primary);
+    if (entry.status !== 'refreshed') {
+      try {
+        const candidates: AccountRow[] = await db.select().from(schema.accounts)
+          .where(and(eq(schema.accounts.siteId, primary.siteId),
+            or(isNull(schema.accounts.status), eq(schema.accounts.status, 'active'))))
+          .orderBy(desc(sql`coalesce(${schema.accounts.isPinned}, false)`), asc(sql`coalesce(${schema.accounts.sortOrder}, 0)`), asc(schema.accounts.id))
+          .all();
+        for (const candidate of candidates) {
+          if (candidate.id === primary.id) continue;
+          const fallback = await tryProbeBalance(candidate);
+          if (fallback.status === 'refreshed') {
+            entry = fallback;
+            break;
+          }
+          if (entry.status === 'skipped' && fallback.status === 'failed') entry = fallback;
+        }
+      } catch {
+        // A failed candidate lookup must not discard completed probe results.
+      }
+    }
+    bySite.set(primary.siteId, entry);
+    log(`站点 ${primary.siteId} / 账号 ${entry.accountId}：${entry.status === 'refreshed' ? '余额已刷新' : entry.reason}`);
+  });
+  return { accounts: accounts.map(({ siteId }) => bySite.get(siteId)!) };
+}
+
+async function tryProbeBalance(account: AccountRow): Promise<ModelProbeBalanceRefresh['accounts'][number]> {
+  const entry = {
+    accountId: account.id,
+    accountUsername: account.username,
+    siteRepresentative: true as const,
+    siteId: account.siteId,
+    balance: null,
+    refreshedAt: null,
+  };
+  try {
+    const result = await refreshBalance(account.id, { requireReportedBalance: true });
+    if (result && 'skipped' in result && result.skipped) {
+      return { ...entry, status: 'skipped', reason: result.reason === 'site_disabled'
+        ? '站点已禁用，余额未刷新，显示历史金额'
+        : '该连接不支持刷新余额，显示历史金额' };
+    }
+    if (result && Number.isFinite(result.balance)) {
+      return { ...entry, status: 'refreshed', balance: result.balance, refreshedAt: new Date().toISOString(), reason: null };
+    }
+  } catch {
+    // Upstream errors can include credentials.
+  }
+  return { ...entry, status: 'failed', reason: '余额刷新失败，显示历史金额' };
 }
 
 /**
@@ -1514,7 +1595,7 @@ async function upsertModelProbeKeyResult(input: {
   endpointUsed: UpstreamEndpoint | null;
   promptUsed: string | null;
   userAgentUsed: string | null;
-}): Promise<void> {
+}): Promise<string> {
   const values = {
     siteId: input.siteId,
     accountId: input.accountId,
@@ -1550,7 +1631,7 @@ async function upsertModelProbeKeyResult(input: {
     await (db.insert(schema.modelProbeKeyResults).values(values) as any)
       .onDuplicateKeyUpdate({ set: updateSet })
       .run();
-    return;
+    return values.checkedAt;
   }
 
   await (db.insert(schema.modelProbeKeyResults).values(values) as any)
@@ -1563,6 +1644,7 @@ async function upsertModelProbeKeyResult(input: {
       set: updateSet,
     })
     .run();
+  return values.checkedAt;
 }
 
 /**
