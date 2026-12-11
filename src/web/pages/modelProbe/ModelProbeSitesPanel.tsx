@@ -69,7 +69,7 @@ export function siteHasProbeOverride(site: ModelProbeSite): boolean {
   const endpointOverridden = normalizeModelProbeEndpointType(site.probeEndpointType) !== 'auto';
   const userAgentOverridden = String(site.probeUserAgent ?? '').trim().length > 0;
   const headersOverridden = Object.keys(site.probeHeaders ?? {}).length > 0;
-  return site.modelProbeEnabled === false || endpointOverridden || userAgentOverridden || headersOverridden;
+  return site.modelProbeEnabled === false || site.probeStream === true || endpointOverridden || userAgentOverridden || headersOverridden;
 }
 
 export default function ModelProbeSitesPanel({
@@ -172,7 +172,7 @@ export default function ModelProbeSitesPanel({
     try {
       const response = await api.saveModelProbeSiteConfig(
         site.id,
-        siteConfigPayloadFromDraft(draft, userAgents),
+        siteConfigPayloadFromDraft(draft, userAgents, site.probeStream === true),
       );
       onSaved(response.site);
       toast.success(`已保存 ${site.name} 的探测设置`);
@@ -246,6 +246,20 @@ export default function ModelProbeSitesPanel({
         probeEndpointType: normalizeModelProbeEndpointType(value),
       })}
       options={endpointOptions}
+    />
+  );
+
+  const renderStreamSelect = (site: ModelProbeSite, draft: ModelProbeSiteDraft) => (
+    <ModernSelect
+      data-testid={`model-probe-site-stream-${site.id}`}
+      size="sm"
+      value={draft.probeStream ? 'stream' : 'non-stream'}
+      disabled={savingSiteIds.has(site.id)}
+      onChange={(value) => updateDraft(site.id, { probeStream: value === 'stream' })}
+      options={[
+        { value: 'non-stream', label: '非流式（默认）' },
+        { value: 'stream', label: '流式' },
+      ]}
     />
   );
 
@@ -404,6 +418,7 @@ export default function ModelProbeSitesPanel({
                 <MobileField label="平台" value={<span className="badge badge-muted">{site.platform}</span>} />
                 <MobileField label="检测范围" stacked value={renderParticipationControl(site, draft)} />
                 <MobileField label="接口类型" stacked value={renderEndpointSelect(site, draft)} />
+                <MobileField label="探测响应方式" stacked value={renderStreamSelect(site, draft)} />
                 <MobileField label="User-Agent" stacked value={renderUserAgentControl(site, draft)} />
                 <MobileField label="请求头" stacked value={renderHeadersControl(site, draft)} />
               </MobileCard>
@@ -463,6 +478,10 @@ export default function ModelProbeSitesPanel({
                   <div style={{ flex: '1 1 200px', minWidth: 180 }}>
                     <div style={labelStyle}>接口类型</div>
                     {renderEndpointSelect(site, draft)}
+                  </div>
+                  <div style={{ flex: '1 1 200px', minWidth: 180 }}>
+                    <div style={labelStyle}>探测响应方式</div>
+                    {renderStreamSelect(site, draft)}
                   </div>
                   <div style={{ flex: '1 1 260px', minWidth: 220 }}>
                     <div style={labelStyle}>User-Agent</div>

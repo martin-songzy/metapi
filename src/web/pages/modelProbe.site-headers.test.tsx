@@ -114,7 +114,7 @@ describe('ModelProbe settings tab site headers', () => {
     expect(apiMock.getModelProbeSites).toHaveBeenCalledTimes(1);
   });
 
-  it('uses the original save for headers, endpoint, User-Agent and participation, then reloads stored values', async () => {
+  it('uses the original save for headers, endpoint, response mode, User-Agent and participation', async () => {
     await renderSettings();
     await changeHeader('请求头', ' X-Client ');
     await changeHeader('值', 'edited-a');
@@ -123,12 +123,13 @@ describe('ModelProbe settings tab site headers', () => {
     await changeHeader('值', 'extra-value', 2);
     await clickText('添加请求头', testId('model-probe-site-headers-1')); // Empty row is ignored on save.
     await selectValue('model-probe-site-endpoint-1', 'messages');
+    await selectValue('model-probe-site-stream-1', 'stream');
     await selectValue('model-probe-site-user-agent-1', modelProbeUserAgentPresetChoice('codex'));
     await act(async () => { testId('model-probe-site-participation-1').props.onChange({ target: { checked: false } }); });
     await saveSite(1);
     expect(apiMock.saveModelProbeSiteConfig).toHaveBeenCalledTimes(1);
     expect(apiMock.saveModelProbeSiteConfig).toHaveBeenCalledWith(1, {
-      probeEndpointType: 'messages', probeUserAgent: 'codex-test/1.0', modelProbeEnabled: false,
+      probeEndpointType: 'messages', probeStream: true, probeUserAgent: 'codex-test/1.0', modelProbeEnabled: false,
       probeHeaders: { 'x-client': 'edited-a', 'x-extra': 'extra-value' },
     });
     expect(testId('model-probe-site-save-1').props.disabled).toBe(true);
@@ -137,7 +138,11 @@ describe('ModelProbe settings tab site headers', () => {
     expect(headerInput('请求头').props.value).toBe('x-client');
     expect(headerInput('值').props.value).toBe('edited-a');
     expect(headerInput('值', 2).props.value).toBe('extra-value');
+    expect(root.root.findAllByType(ModernSelect).find((node) => node.props['data-testid'] === 'model-probe-site-stream-1')?.props.value).toBe('stream');
     expect(testId('model-probe-site-participation-1').props.checked).toBe(false);
+    await selectValue('model-probe-site-stream-1', 'non-stream');
+    await saveSite(1);
+    expect(apiMock.saveModelProbeSiteConfig).toHaveBeenLastCalledWith(1, expect.objectContaining({ probeStream: false }));
   });
 
   it('keeps site drafts isolated while switching and saving a different site', async () => {

@@ -1,3 +1,9 @@
+import {
+  createStreamTransformContext,
+  normalizeUpstreamStreamEvent,
+  pullSseEventsWithDone,
+} from '../transformers/shared/chatFormatsCore.js';
+
 export type ModelProbeFailureKind =
   | 'model_missing' | 'error_body' | 'empty_content'
   | 'timeout' | 'network' | 'auth' | 'rate_limit' | 'upstream';
@@ -183,9 +189,60 @@ function announcedError(body: JsonObject): unknown {
   return undefined;
 }
 
+function classifyProbeError(error: unknown, keywords: string[], label: string): ModelProbeResponseClassification {
+  const text = searchableText(error);
+  const keyword = findErrorKeyword([text], keywords);
+  return keyword
+    ? unsupported(`probe response matched error keyword: ${keyword}`)
+    : inconclusive(`${label}: 「${excerptForReason(text)}」`, 'error_body');
+}
+
+function supportedContent(content: string): ModelProbeResponseClassification {
+  return {
+    status: 'supported',
+    failureKind: null,
+    reason: `model replied: 「${excerptForReason(content)}」`,
+  };
+}
+
+function classifyProbeEventStream(rawBody: string, keywords: string[]): ModelProbeResponseClassification | null {
+  const { events } = pullSseEventsWithDone(`${rawBody}\n\n`);
+  if (events.length === 0) return null;
+
+  const context = createStreamTransformContext('probe');
+  let content = '';
+  for (const { event, data } of events) {
+    if (data === '[DONE]') break;
+    let payload: unknown;
+    try {
+      payload = JSON.parse(data);
+    } catch {
+      if (event === 'error') return classifyProbeError(data, keywords, 'unrecognized stream error');
+      continue;
+    }
+    if (!isJsonObject(payload)) {
+      if (event === 'error') return classifyProbeError(payload, keywords, 'unrecognized stream error');
+      continue;
+    }
+    const type = typeof payload.type === 'string' ? payload.type : event;
+    const response = isJsonObject(payload.response) ? payload.response : null;
+    const error = announcedError(payload) ?? (response ? announcedError(response) : undefined);
+    if (error !== undefined || event === 'error' || type === 'error' || type === 'response.failed' || response?.status === 'failed') {
+      return classifyProbeError(error ?? payload, keywords, 'unrecognized stream error');
+    }
+    const chunk = payload.type === type ? payload : { ...payload, type };
+    content += normalizeUpstreamStreamEvent(chunk, context, 'probe').contentDelta ?? '';
+  }
+
+  return content.trim()
+    ? supportedContent(content)
+    : inconclusive(`no usable content in streaming reply: 「${excerptForReason(rawBody)}」`);
+}
+
 export function classifySuccessfulProbeResponse(input: {
   endpoint: 'chat' | 'messages' | 'responses';
   rawBody: string;
+  stream?: boolean;
   errorKeywords?: string[];
 }): ModelProbeResponseClassification {
   const errorKeywords = input.errorKeywords ?? [];
@@ -194,6 +251,10 @@ export function classifySuccessfulProbeResponse(input: {
   try {
     body = JSON.parse(input.rawBody);
   } catch {
+    if (input.stream) {
+      const classification = classifyProbeEventStream(input.rawBody, errorKeywords);
+      if (classification) return classification;
+    }
     // Nothing parsed, so there is no decoded form and no structure to scope to.
     const errorKeyword = findErrorKeyword([input.rawBody], errorKeywords);
     return errorKeyword
@@ -246,10 +307,7 @@ export function classifySuccessfulProbeResponse(input: {
   // and the opposite direction from a wrong site-wide disable.
   const announced = announcedError(body);
   if (announced !== undefined) {
-    const errorKeyword = findErrorKeyword([searchableText(announced)], errorKeywords);
-    return errorKeyword
-      ? unsupported(`probe response matched error keyword: ${errorKeyword}`)
-      : inconclusive(`unrecognized top-level error: 「${excerptForReason(searchableText(announced))}」`, 'error_body');
+    return classifyProbeError(announced, errorKeywords, 'unrecognized top-level error');
   }
 
   const protocolShaped = isProtocolShapedResponse(input.endpoint, body);
@@ -259,16 +317,7 @@ export function classifySuccessfulProbeResponse(input: {
       ? extractMessagesContent(body)
       : extractResponsesContent(body);
 
-  if (content.trim()) {
-    return {
-      status: 'supported',
-      failureKind: null,
-      // The excerpt is the point: 「可用」 with a generic reason forces the operator
-      // to re-run a probe by hand just to see what the model actually said — which
-      // spends quota again. Showing the reply's own words makes the verdict checkable.
-      reason: `model replied: 「${excerptForReason(content)}」`,
-    };
-  }
+  if (content.trim()) return supportedContent(content);
 
   // No announced error to scope to here, so the search stays whole-body — the
   // pre-existing behaviour, with a positive test. Both forms, so an escaped body

@@ -512,10 +512,13 @@ describe('ModelProbe balance completion', () => {
       await advanceMs(1000);
       expect(queryByTestId(root.root, 'model-probe-task-summary')).toBeNull();
       expect(apiMock.getModelProbeResults).toHaveBeenCalledTimes(calls);
+      const balance = { accountId: 21, siteId: 4, status: 'refreshed', balance: 0, refreshedAt: '2026-08-21T00:01:00Z', reason: null };
+      apiMock.getModelProbeResults.mockResolvedValue({
+        success: true, items: [{ ...row, balanceRefresh: balance }], total: 1,
+        query: { sortBy: 'checkedAt', order: 'desc', limit: 50, offset: 0 },
+      });
       apiMock.getModelProbeTask.mockResolvedValue({ success: true, task: buildTask({
-        status: 'succeeded', result: buildSummary({ balanceRefresh: { accounts: [
-          { accountId: 21, siteId: 4, status: 'refreshed', balance: 0, refreshedAt: '2026-08-21T00:01:00Z', reason: null },
-        ] } }),
+        status: 'succeeded', result: buildSummary({ balanceRefresh: { accounts: [balance] } }),
       }) });
       await advanceMs(1000);
       expect(apiMock.getModelProbeResults.mock.calls.length).toBeGreaterThan(calls);

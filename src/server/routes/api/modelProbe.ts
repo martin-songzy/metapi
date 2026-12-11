@@ -18,7 +18,7 @@ import {
   requestActiveModelProbeRun,
   toModelProbeKeyResultResponse,
   toModelProbePreviewResponse,
-  toModelProbeResultResponse,
+  toModelProbeResultResponses,
   updateModelProbeSiteConfig,
 } from '../../services/modelProbeApiService.js';
 import {
@@ -221,7 +221,7 @@ export async function modelProbeRoutes(app: FastifyInstance) {
 
     return {
       success: true,
-      items: results.items.map(toModelProbeResultResponse),
+      items: toModelProbeResultResponses(results.items),
       keyItems: keyItems.map(toModelProbeKeyResultResponse),
       total: results.total,
       query,

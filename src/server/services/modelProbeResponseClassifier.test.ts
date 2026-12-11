@@ -3,6 +3,34 @@ import { describe, expect, it } from 'vitest';
 import { classifySuccessfulProbeResponse } from './modelProbeResponseClassifier.js';
 
 describe('classifySuccessfulProbeResponse', () => {
+  it.each([
+    ['chat', { choices: [{ delta: { content: 'OK' } }] }],
+    ['messages', { type: 'content_block_delta', delta: { type: 'text_delta', text: 'OK' } }],
+    ['responses', { type: 'response.completed', response: { output_text: 'OK' } }],
+  ] as const)('recognizes visible %s content in an event stream', (endpoint, chunk) => {
+    expect(classifySuccessfulProbeResponse({
+      endpoint,
+      stream: true,
+      rawBody: `data: ${JSON.stringify(chunk)}\r\n\r\ndata: [DONE]`,
+    })).toMatchObject({ status: 'supported', reason: 'model replied: 「OK」' });
+  });
+
+  it('does not count a reasoning-only stream as successful', () => {
+    expect(classifySuccessfulProbeResponse({
+      endpoint: 'responses',
+      stream: true,
+      rawBody: 'data: {"type":"response.reasoning_summary_text.delta","delta":"thinking"}\n\ndata: [DONE]\n\n',
+    })).toMatchObject({ status: 'inconclusive', failureKind: 'empty_content' });
+  });
+
+  it('gives a stream error priority over earlier model output', () => {
+    const rawBody = 'data: {"type":"response.output_text.delta","delta":"Hi"}\n\n'
+      + 'event: response.failed\ndata: {"response":{"error":{"message":"model_not_found"}}}\n\n';
+    expect(classifySuccessfulProbeResponse({ endpoint: 'responses', stream: true, rawBody }))
+      .toMatchObject({ status: 'inconclusive', failureKind: 'error_body' });
+    expect(classifySuccessfulProbeResponse({ endpoint: 'responses', stream: true, rawBody, errorKeywords: ['model_not_found'] }))
+      .toMatchObject({ status: 'unsupported', failureKind: 'error_body' });
+  });
   it('classifies protocol-native text replies as supported', () => {
     expect(classifySuccessfulProbeResponse({
       endpoint: 'chat',

@@ -1300,30 +1300,31 @@ describe('ModelProbe per-key results', () => {
 
 
 describe('ModelProbe balance provenance', () => {
-  it.each([false, true])('shows snapshot zero and historical amounts with the same meaning on mobile=%s', async (isMobile) => {
-    const unrefreshed = { ...SUPPORTED_ROW, id: 2, accountId: 22, balance: 12 };
+  it.each([false, true])('uses server balance records and distinguishes failure from missing data on mobile=%s', async (isMobile) => {
+    const refreshed = { ...SUPPORTED_ROW, balanceRefresh: {
+      accountId: 92, accountUsername: '备用余额账号', siteId: 4, status: 'refreshed', balance: 0,
+      refreshedAt: '2026-08-21T00:00:00Z', reason: null,
+    } };
+    const unrefreshed = { ...SUPPORTED_ROW, id: 2, accountId: 22, balance: 12, balanceRefresh: {
+      accountId: 22, siteId: 4, status: 'failed', balance: null, refreshedAt: null, reason: '刷新失败',
+    } };
     const old = { ...SUPPORTED_ROW, id: 3, accountId: 33, balance: 55 };
-    apiMock.getModelProbeResults.mockResolvedValue(resultsResponse([SUPPORTED_ROW, unrefreshed, old]));
+    apiMock.getModelProbeResults.mockResolvedValue(resultsResponse([refreshed, unrefreshed, old]));
     let root!: WebTestRenderer;
     await act(async () => {
       root = create(<ToastProvider><ModelProbeResultsPanel
-        sites={SITES} isMobile={isMobile} refreshToken={1}
-        balanceRefresh={{ accounts: [
-          { accountId: 21, siteId: 4, status: 'refreshed', balance: 0, refreshedAt: '2026-08-21T00:00:00Z', reason: null },
-          { accountId: 22, siteId: 4, status: 'failed', balance: null, refreshedAt: null, reason: '刷新失败' },
-        ] }}
+        sites={SITES} isMobile={isMobile} refreshToken={0}
       /></ToastProvider>);
     });
     await flushMicrotasks();
     try {
-      const text = collectText(root.root);
-      expect(text).toContain('0.00');
-      expect(text).not.toContain('本次刷新');
-      expect(text).toContain('12.00');
-      expect(text).toContain('（未刷新）');
-      expect(text).toContain('55.00');
-      expect(text).not.toContain('12.50');
-      expect(text).toContain('gpt-4o');
+      const row = (id: number) => findByTestId(root.root, `model-probe-result-row-${id}`);
+      const refreshedText = collectText(row(1));
+      expect(refreshedText).toContain('0.00（来源：备用余额账号）');
+      expect(refreshedText).not.toContain('未刷新');
+      expect(row(1).findAllByType('span').some((span) => span.props.title?.startsWith('最近刷新：'))).toBe(true);
+      expect(collectText(row(2))).toContain('12.00（未刷新）');
+      expect(collectText(row(3))).toContain('55.00（刷新状态未知）');
     } finally { root.unmount(); }
   });
 });

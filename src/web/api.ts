@@ -858,6 +858,7 @@ export type ModelProbeSite = {
   platform: string;
   status: string;
   probeEndpointType: ModelProbeEndpointTypeOption;
+  probeStream?: boolean;
   probeUserAgent: string;
   probeHeaders: Record<string, string>;
   modelProbeEnabled: boolean;
@@ -870,6 +871,7 @@ export type ModelProbeSitesResponse = {
 
 export type ModelProbeSiteConfigPayload = {
   probeEndpointType?: ModelProbeEndpointTypeOption;
+  probeStream?: boolean;
   probeUserAgent?: string;
   probeHeaders?: Record<string, string>;
   modelProbeEnabled?: boolean;
@@ -1019,6 +1021,8 @@ export type ModelProbeResult = {
   accountId: number | null;
   accountUsername: string | null;
   balance: number | null;
+  /** Latest recorded balance attempt for this site, if still available. */
+  balanceRefresh?: ModelProbeBalanceRefresh['accounts'][number];
   tokenId: number;
   /** Empty for the primary key, which has no `account_tokens` row to name it. */
   tokenName: string;

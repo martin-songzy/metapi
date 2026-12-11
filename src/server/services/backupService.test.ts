@@ -55,21 +55,26 @@ describe('backupService', () => {
     delete process.env.DATA_DIR;
   });
 
-  it.each(['accounts', 'all'] as const)('roundtrips site probe headers through JSON %s backups into an empty database', async (type) => {
+  it.each(['accounts', 'all'] as const)('roundtrips per-site probe settings through JSON %s backups', async (type) => {
     const headersService = await import('./modelProbeHeadersService.js');
+    const streamService = await import('./modelProbeSiteStreamService.js');
     await db.insert(schema.sites).values({
       id: 1, name: 'source', url: 'https://source.example.com', platform: 'new-api',
     }).run();
     await headersService.saveModelProbeHeaders(1, { 'x-probe-token': 'source-secret' });
     // Orphaned settings must not be exported as credentials for a nonexistent site.
     await headersService.saveModelProbeHeaders(999, { authorization: 'orphan-secret' });
+    await streamService.saveModelProbeSiteStream(1, true);
+    await streamService.saveModelProbeSiteStream(999, true);
 
     const exported = JSON.parse(JSON.stringify(await backupService.exportBackup(type)));
+    expect(exported.accounts.sites).toMatchObject([{ id: 1, probeStream: true }]);
     expect(exported.accounts.siteModelProbeHeaders).toEqual([
       { siteId: 1, headers: { 'x-probe-token': 'source-secret' } },
     ]);
     if (type === 'all') {
       expect(exported.preferences.settings.some((row: { key: string }) => row.key.startsWith('model_probe_headers_v1:'))).toBe(false);
+      expect(exported.preferences.settings.some((row: { key: string }) => row.key.startsWith('model_probe_stream_v1:'))).toBe(false);
       // Even legacy preference keys must not override the account section.
       exported.preferences.settings.push({ key: 'model_probe_headers_v1:1', value: { authorization: 'wrong-secret' } });
     }
@@ -81,6 +86,11 @@ describe('backupService', () => {
     expect((await db.select().from(schema.sites).get()).url).toBe('https://source.example.com');
     expect(await headersService.loadModelProbeHeaders(1)).toEqual({ 'x-probe-token': 'source-secret' });
     expect(await headersService.loadModelProbeHeaders(999)).toEqual({});
+    expect(await streamService.listModelProbeStreamingSiteIds()).toEqual(new Set([1]));
+
+    delete exported.accounts.sites[0].probeStream;
+    await backupService.importBackup(exported);
+    expect(await streamService.loadModelProbeSiteStream(1)).toBe(false);
   });
 
   it.each([true, false])('clears old credentials when restoring a different site with the same ID (legacy=%s)', async (legacy) => {

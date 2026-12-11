@@ -472,6 +472,7 @@ export function probeHeadersFromRows(rows: readonly ModelProbeHeaderRow[]): Reco
 export type ModelProbeSiteDraft = {
   probeHeaderRows: ModelProbeHeaderRow[];
   probeEndpointType: ModelProbeEndpointType;
+  probeStream: boolean;
   modelProbeEnabled: boolean;
   /** Preset id, or one of the two UI-only sentinels. */
   userAgentChoice: ModelProbeSiteUserAgentChoice;
@@ -522,11 +523,15 @@ export function siteDraftFromSite(
   presets: readonly ModelProbeUserAgentPreset[],
 ): ModelProbeSiteDraft {
   const stored = String(site.probeUserAgent ?? '').trim();
+  const common = {
+    probeHeaderRows: probeHeaderRowsFromHeaders(site.probeHeaders),
+    probeEndpointType: normalizeModelProbeEndpointType(site.probeEndpointType),
+    probeStream: site.probeStream === true,
+    modelProbeEnabled: site.modelProbeEnabled !== false,
+  };
   if (!stored) {
     return {
-      probeHeaderRows: probeHeaderRowsFromHeaders(site.probeHeaders),
-      probeEndpointType: normalizeModelProbeEndpointType(site.probeEndpointType),
-      modelProbeEnabled: site.modelProbeEnabled !== false,
+      ...common,
       userAgentChoice: MODEL_PROBE_UA_INHERIT,
       customUserAgent: '',
     };
@@ -534,9 +539,7 @@ export function siteDraftFromSite(
 
   const preset = selectableUserAgentPresets(presets).find((entry) => entry.value.trim() === stored);
   return {
-    probeHeaderRows: probeHeaderRowsFromHeaders(site.probeHeaders),
-    probeEndpointType: normalizeModelProbeEndpointType(site.probeEndpointType),
-    modelProbeEnabled: site.modelProbeEnabled !== false,
+    ...common,
     userAgentChoice: preset
       ? modelProbeUserAgentPresetChoice(preset.id)
       : MODEL_PROBE_UA_SITE_CUSTOM,
@@ -549,10 +552,12 @@ export function siteDraftFromSite(
 export function siteConfigPayloadFromDraft(
   draft: ModelProbeSiteDraft,
   presets: readonly ModelProbeUserAgentPreset[],
-): Required<Pick<ModelProbeSiteConfigPayload, 'probeEndpointType' | 'probeUserAgent' | 'modelProbeEnabled' | 'probeHeaders'>> {
+  savedStream = false,
+): ModelProbeSiteConfigPayload {
   return {
     probeHeaders: probeHeadersFromRows(draft.probeHeaderRows),
     probeEndpointType: draft.probeEndpointType,
+    ...(draft.probeStream !== savedStream ? { probeStream: draft.probeStream } : {}),
     probeUserAgent: resolveDraftUserAgent(draft, presets),
     modelProbeEnabled: draft.modelProbeEnabled,
   };
@@ -583,6 +588,7 @@ function resolveDraftUserAgent(
 
 export function siteDraftEquals(left: ModelProbeSiteDraft, right: ModelProbeSiteDraft): boolean {
   return left.probeEndpointType === right.probeEndpointType
+    && left.probeStream === right.probeStream
     && left.modelProbeEnabled === right.modelProbeEnabled
     && left.userAgentChoice === right.userAgentChoice
     && left.customUserAgent.trim() === right.customUserAgent.trim()

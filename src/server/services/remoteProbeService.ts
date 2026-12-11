@@ -1,5 +1,6 @@
 import { getBackgroundTask, listBackgroundTasks, type BackgroundTask } from './backgroundTaskService.js';
 import { listConnectionManagementSiteIds } from './connectionManagementSiteScopeService.js';
+import { createModelProbeBalanceLookup } from './modelProbeBalanceSnapshotService.js';
 import {
   ACTIVE_MODEL_PROBE_TASK_TYPE as PROBE_TASK_TYPE,
   listActiveModelProbeResults,
@@ -376,14 +377,13 @@ export function findActiveProbeTask(): BackgroundTask | null {
 function buildCompletedResults(task: BackgroundTask, items: ModelProbeRunResult[]) {
   const taskResult = task.result as ModelProbeRunSummary | null;
   const balanceRefresh = taskResult?.balanceRefresh;
-  const byAccount = new Map(balanceRefresh?.accounts.map((entry) => [entry.accountId, entry]));
-  const bySite = new Map(balanceRefresh?.accounts.filter((entry) => entry.siteRepresentative).map((entry) => [entry.siteId, entry]));
+  const balanceFor = createModelProbeBalanceLookup(balanceRefresh);
   return {
     balanceRefresh,
     skippedKeys: taskResult?.skippedKeys,
     skippedSites: taskResult?.skippedSites?.map(({ siteId, siteName, code }) => ({ siteId, siteName, code })),
     available: sortBySiteThenModel(items.filter((item) => item.status === 'supported')).map((item) => (
-      toRemoteProbeResult(item, bySite.get(item.siteId) ?? byAccount.get(item.accountId ?? -1))
+      toRemoteProbeResult(item, balanceFor(item))
     )),
   };
 }

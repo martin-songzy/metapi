@@ -38,7 +38,7 @@ type UpstreamRequestRecord = {
   body: Record<string, unknown> | null;
 };
 
-type UpstreamReply = { status: number; body: string; delayMs?: number };
+type UpstreamReply = { status: number; body: string; delayMs?: number; contentType?: string; onClose?: () => void };
 
 /** Requests the fake relay received, in arrival order. Reset per test. */
 let upstreamRequests: UpstreamRequestRecord[] = [];
@@ -123,7 +123,12 @@ function startFakeUpstream(): Promise<Server> {
 
       const reply = probeResponder(record);
       const send = () => {
-        response.writeHead(reply.status, { 'content-type': 'application/json' });
+        response.writeHead(reply.status, { 'content-type': reply.contentType ?? 'application/json' });
+        if (reply.onClose) {
+          response.on('close', reply.onClose);
+          response.write(reply.body);
+          return;
+        }
         response.end(reply.body);
       };
       if (reply.delayMs && reply.delayMs > 0) {
@@ -514,6 +519,66 @@ describe('active model probe end to end', () => {
       endpointUsed: 'messages',
     });
   }, 60_000);
+
+  it('uses the selected site response mode against a Responses upstream that rejects non-streaming', async () => {
+    const siteId = await insertSite({ slug: 'stream', name: 'Streaming Responses', probeEndpointType: 'responses' });
+    await insertAccount(siteId);
+    await putConfig({ interestPatterns: ['^probe-model$'] });
+    upstreamModels = ['probe-model'];
+    probeResponder = ({ body }) => body?.stream === true
+      ? {
+        status: 200,
+        contentType: 'text/event-stream',
+        body: 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"OK"}\n\n'
+          + 'event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\n',
+      }
+      : { status: 400, body: '{"error":{"message":"Upstream request failed","type":"upstream_error"}}' };
+
+    await runProbe({ siteIds: [siteId] });
+    expect(probePosts()).toMatchObject([{ path: '/v1/responses', body: { stream: false } }]);
+    expect((await listResults())[0]).toMatchObject({ status: 'unsupported', httpStatus: 400 });
+
+    const saved = await api('PUT', `/api/model-probe/sites/${siteId}`, { probeStream: true });
+    expect(saved.status).toBe(200);
+    expect(saved.payload.site).toMatchObject({ probeEndpointType: 'responses', probeStream: true });
+    const updated = await api('PUT', `/api/model-probe/sites/${siteId}`, { probeUserAgent: 'streaming-site/1.0' });
+    expect(updated.payload.site.probeStream).toBe(true);
+    expect((await api('GET', '/api/model-probe/sites')).payload.sites).toMatchObject([{ id: siteId, probeStream: true }]);
+
+    const completed = await runProbe({ siteIds: [siteId] });
+    expect(completed.result).toMatchObject({ probed: 1, supported: 1 });
+    expect(probePosts()).toMatchObject([
+      { path: '/v1/responses', body: { stream: false } },
+      { path: '/v1/responses', userAgent: 'streaming-site/1.0', body: { stream: true } },
+    ]);
+    expect((await listResults())[0]).toMatchObject({
+      modelName: 'probe-model', status: 'supported', endpointUsed: 'responses', httpStatus: 200, reason: 'model replied: 「OK」',
+    });
+
+    const disabled = await api('PUT', `/api/model-probe/sites/${siteId}`, { probeStream: false });
+    expect(disabled.payload.site).toMatchObject({ probeEndpointType: 'responses', probeStream: false });
+  }, 60_000);
+
+  it('aborts a Responses stream that sends headers and then stalls', async () => {
+    const siteId = await insertSite({ slug: 'stall', name: 'Stalling Responses', probeEndpointType: 'responses' });
+    await insertAccount(siteId);
+    await putConfig({ interestPatterns: ['^probe-model$'], timeoutMs: 3000 });
+    expect((await api('PUT', `/api/model-probe/sites/${siteId}`, { probeStream: true })).status).toBe(200);
+    upstreamModels = ['probe-model'];
+    let closed = false;
+    probeResponder = () => ({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: 'event: response.created\ndata: {"type":"response.created","response":{"status":"in_progress"}}\n\n',
+      onClose: () => { closed = true; },
+    });
+
+    const completed = await runProbe({ siteIds: [siteId] });
+    expect(completed.status).toBe('succeeded');
+    expect(completed.result).toMatchObject({ probed: 1, supported: 0 });
+    expect(closed).toBe(true);
+    expect(probePosts()).toMatchObject([{ path: '/v1/responses', body: { stream: true } }]);
+  }, 15_000);
 
   // Property 3a.
   it('puts the per-site User-Agent on the wire', async () => {

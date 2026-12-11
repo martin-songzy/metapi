@@ -21,7 +21,17 @@ import {
   saveModelProbeHeaders,
   type SiteModelProbeHeaders,
 } from './modelProbeHeadersService.js';
+import {
+  deleteModelProbeSiteStream,
+  isModelProbeStreamSettingKey,
+  listModelProbeStreamingSiteIds,
+  saveModelProbeSiteStream,
+} from './modelProbeSiteStreamService.js';
 import { readSiteCustomHeaders } from './siteCustomHeaders.js';
+
+function isSiteModelProbeSettingKey(key: string): boolean {
+  return isModelProbeHeadersSettingKey(key) || isModelProbeStreamSettingKey(key);
+}
 
 const BACKUP_VERSION = '2.1';
 
@@ -137,7 +147,7 @@ type BackupDownstreamApiKeyRow = Pick<DownstreamApiKeyRow,
 > & Partial<Pick<DownstreamApiKeyRow, 'usedCost' | 'usedRequests' | 'lastUsedAt'>>;
 
 interface AccountsBackupSection {
-  sites: SiteRow[];
+  sites: Array<SiteRow & { probeStream?: boolean }>;
   siteApiEndpoints?: SiteApiEndpointRow[];
   // Site-bound credentials travel with sites, never as preferences keyed by local IDs.
   // Older backups omit this field and restore with no probe headers.
@@ -1432,8 +1442,9 @@ async function exportAccountsSection(): Promise<AccountsBackupSection> {
     db.select().from(schema.downstreamApiKeys).orderBy(asc(schema.downstreamApiKeys.id)).all(),
   ]);
 
+  const streamingSiteIds = await listModelProbeStreamingSiteIds();
   return {
-    sites,
+    sites: sites.map((site) => streamingSiteIds.has(site.id) ? { ...site, probeStream: true } : site),
     siteApiEndpoints,
     siteModelProbeHeaders: await exportSiteModelProbeHeaders(sites.map((site) => site.id)),
     accounts: accounts.map(({ balanceUsed: _balanceUsed, lastCheckinAt: _lastCheckinAt, lastBalanceRefresh: _lastBalanceRefresh, ...row }) => row),
@@ -1480,7 +1491,7 @@ async function exportAccountsSection(): Promise<AccountsBackupSection> {
 
 async function exportPreferencesSection(): Promise<PreferencesBackupSection> {
   const settings = (await db.select().from(schema.settings).all())
-    .filter((row) => !EXCLUDED_SETTING_KEYS.has(row.key) && !isModelProbeHeadersSettingKey(row.key))
+    .filter((row) => !EXCLUDED_SETTING_KEYS.has(row.key) && !isSiteModelProbeSettingKey(row.key))
     .map((row) => ({
       key: row.key,
       value: parseSettingValue(row.value),
@@ -1520,7 +1531,7 @@ export async function exportBackup(type: BackupExportType): Promise<BackupV2> {
 function coerceAccountsSection(input: unknown): AccountsBackupSection | null {
   if (!isRecord(input)) return null;
 
-  const sites = Array.isArray(input.sites) ? input.sites as SiteRow[] : null;
+  const sites = Array.isArray(input.sites) ? input.sites as AccountsBackupSection['sites'] : null;
   const siteApiEndpoints = Array.isArray(input.siteApiEndpoints)
     ? input.siteApiEndpoints as SiteApiEndpointRow[]
     : undefined;
@@ -1587,7 +1598,7 @@ function coercePreferencesSection(input: unknown): PreferencesBackupSection | nu
     .map((row) => {
       if (!isRecord(row)) return null;
       const key = typeof row.key === 'string' ? row.key.trim() : '';
-      if (!key || EXCLUDED_SETTING_KEYS.has(key) || isModelProbeHeadersSettingKey(key)) return null;
+      if (!key || EXCLUDED_SETTING_KEYS.has(key) || isSiteModelProbeSettingKey(key)) return null;
       return { key, value: row.value };
     })
     .filter((row): row is { key: string; value: unknown } => !!row);
@@ -1812,8 +1823,9 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
     await tx.delete(schema.modelProbeKeyResults).run();
     await tx.delete(schema.accountTokens).run();
     await tx.delete(schema.accounts).run();
-    // Always clear local site-bound headers, including when restoring an older file.
+    // Always clear local site-bound probe settings, including for older files.
     await deleteModelProbeHeaders(undefined, tx);
+    await deleteModelProbeSiteStream(undefined, tx);
     await tx.delete(schema.sites).run();
 
     for (const row of section.sites) {
@@ -1849,6 +1861,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
       }).run();
+      if (row.probeStream === true) await saveModelProbeSiteStream(row.id, true, tx);
     }
 
     for (const row of section.siteApiEndpoints || []) {
@@ -2204,7 +2217,7 @@ async function importPreferencesSection(section: PreferencesBackupSection): Prom
 
   await db.transaction(async (tx) => {
     for (const row of section.settings) {
-      if (isModelProbeHeadersSettingKey(row.key) || !isSettingValueAcceptable(row.key, row.value)) continue;
+      if (isSiteModelProbeSettingKey(row.key) || !isSettingValueAcceptable(row.key, row.value)) continue;
 
       await upsertSetting(row.key, row.value, tx);
       applied.push({ key: row.key, value: row.value });

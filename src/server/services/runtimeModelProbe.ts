@@ -34,6 +34,7 @@ export type RuntimeModelProbeOptions = {
   prompt?: string;
   userAgent?: string;
   forcedEndpoint?: UpstreamEndpoint;
+  stream?: boolean;
   errorKeywords?: string[];
   /**
    * Output-token budget for the probe request. Omitted falls back to
@@ -163,8 +164,9 @@ export const RUNTIME_PROBE_FALLBACK_MAX_TOKENS = 64;
 
 function buildProbeBody(
   modelName: string,
-  prompt?: string,
-  maxTokens?: number,
+  prompt: string | undefined,
+  maxTokens: number | undefined,
+  stream: boolean,
 ): Record<string, unknown> {
   const budget = Number.isFinite(maxTokens) && (maxTokens as number) > 0
     ? Math.trunc(maxTokens as number)
@@ -181,7 +183,7 @@ function buildProbeBody(
     // reach visible content turns a working model into a false `empty_content`
     // verdict, which is why this is configurable and no longer hard-coded to 8.
     max_tokens: budget,
-    stream: false,
+    stream,
   };
 }
 
@@ -289,7 +291,8 @@ export async function probeRuntimeModel(input: {
       account: input.account,
       downstreamHeaders,
     });
-    const openaiBody = buildProbeBody(input.modelName, input.prompt, input.maxTokens);
+    const stream = input.stream === true;
+    const openaiBody = buildProbeBody(input.modelName, input.prompt, input.maxTokens, stream);
     const abortController = new AbortController();
     const remainingExecutionTimeoutMs = resolveRemainingTimeoutMs(
       deadlineAtMs,
@@ -304,7 +307,7 @@ export async function probeRuntimeModel(input: {
       const request = buildUpstreamEndpointRequest({
         endpoint,
         modelName: input.modelName,
-        stream: false,
+        stream,
         tokenValue,
         oauthProvider: oauth?.provider,
         oauthProjectId: oauth?.projectId,
@@ -353,6 +356,8 @@ export async function probeRuntimeModel(input: {
     );
 
     let result: Awaited<ReturnType<typeof executeEndpointFlow>>;
+    let latencyMs: number;
+    let rawBody = '';
     try {
       result = await executeEndpointFlow({
         siteUrl: input.site.url,
@@ -376,16 +381,19 @@ export async function probeRuntimeModel(input: {
           endpointUsed = context.request.endpoint;
         },
       });
+      latencyMs = Date.now() - startedAt;
+      // A streaming upstream can send HTTP 200 and then stall. Keep the same
+      // abort timer through body reading so a probe cannot hang in that case.
+      if (result.ok) rawBody = await readRuntimeResponseText(result.upstream);
     } finally {
       clearTimeout(abortTimer);
     }
-    const latencyMs = Date.now() - startedAt;
 
     if (result.ok) {
-      const rawBody = await readRuntimeResponseText(result.upstream);
       const classification = classifySuccessfulProbeResponse({
         endpoint: endpointUsed || 'chat',
         rawBody,
+        stream,
         errorKeywords: input.errorKeywords,
       });
       return {

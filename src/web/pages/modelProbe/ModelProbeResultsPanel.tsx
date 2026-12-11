@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   api,
   type ModelProbeKeyResult,
-  type ModelProbeBalanceRefresh,
   type ModelProbeKeyResultStatus,
   type ModelProbeResult,
   type ModelProbeResultSortBy,
@@ -150,7 +149,6 @@ function writeColumnLayout(layout: ColumnLayout): void {
 }
 
 type ModelProbeResultsPanelProps = {
-  balanceRefresh?: ModelProbeBalanceRefresh;
   sites: ModelProbeSite[];
   isMobile: boolean;
   /** Bumped by the run panel when a sweep finishes, so the table reloads itself. */
@@ -277,23 +275,21 @@ function formatCheckedAt(value: string | null): string {
   return parsed.toLocaleString();
 }
 
-export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, onResultsCleared, balanceRefresh }: ModelProbeResultsPanelProps) {
-  const balancesByAccount = useMemo(() => new Map(
-    balanceRefresh?.accounts.map((entry) => [entry.accountId, entry]),
-  ), [balanceRefresh]);
-  const balancesBySite = useMemo(() => new Map(
-    balanceRefresh?.accounts.filter((entry) => entry.siteRepresentative && entry.status === 'refreshed').map((entry) => [entry.siteId, entry]),
-  ), [balanceRefresh]);
+export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, onResultsCleared }: ModelProbeResultsPanelProps) {
   const renderBalance = (row: ModelProbeResult) => {
-    const refresh = (row.accountId == null ? undefined : balancesByAccount.get(row.accountId)) ?? balancesBySite.get(row.siteId);
+    const refresh = row.balanceRefresh;
     const refreshed = refresh?.status === 'refreshed';
     const amount = refreshed ? refresh.balance : row.balance;
     const source = refreshed && refresh.accountId !== row.accountId
       ? refresh.accountUsername || `#${refresh.accountId}`
       : null;
+    const label = !refresh ? '刷新状态未知' : refreshed ? null : '未刷新';
+    const title = refreshed
+      ? `最近刷新：${formatCheckedAt(refresh.refreshedAt)}`
+      : refresh?.reason || '没有可核实的刷新结果，显示已保存的金额';
     return (
-      <span title={refresh?.reason || (refreshed ? `本次刷新：${refresh.refreshedAt || ''}` : '未在本次刷新，金额为历史记录')}>
-        {formatBalance(amount)}{!refreshed && <small>（未刷新）</small>}
+      <span title={title}>
+        {formatBalance(amount)}{label && <small>（{label}）</small>}
         {source && <small>（来源：{source}）</small>}
       </span>
     );

@@ -44,8 +44,8 @@ export async function deleteModelProbeHeaders(siteId: number | undefined, txDb: 
     : eq(schema.settings.key, settingKey(siteId))).run();
 }
 
-export async function loadModelProbeHeaders(siteId: number): Promise<SiteCustomHeadersRecord> {
-  const row = await db.select().from(schema.settings)
+export async function loadModelProbeHeaders(siteId: number, txDb: typeof db = db): Promise<SiteCustomHeadersRecord> {
+  const row = await txDb.select().from(schema.settings)
     .where(eq(schema.settings.key, settingKey(siteId))).get();
   return readSiteCustomHeaders(row?.value) ?? {};
 }

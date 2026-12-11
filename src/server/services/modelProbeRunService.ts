@@ -28,6 +28,7 @@ import {
   type ModelProbeLiveFailure,
   type ProbeKeySkipReason,
 } from './modelProbeDiscoveryService.js';
+import { listModelProbeStreamingSiteIds } from './modelProbeSiteStreamService.js';
 import { refreshBalance } from './balanceService.js';
 import { chooseModelProbePrompt } from './modelProbePrompts.js';
 import { maskCredentialInText } from './modelProbeSecrets.js';
@@ -913,7 +914,10 @@ async function runActiveModelProbe(
   const taskId = await taskIdPromise;
   const log = (message: string) => { appendBackgroundTaskLog(taskId, message); };
 
-  const probeConfig = await loadModelProbeConfig();
+  const [probeConfig, streamingSiteIds] = await Promise.all([
+    loadModelProbeConfig(),
+    listModelProbeStreamingSiteIds(),
+  ]);
   const { patterns, invalid } = compileInterestPatterns(resolveEnabledInterestPatterns(probeConfig));
   for (const entry of invalid) {
     log(`忽略无效的模型兴趣正则 "${entry.source}"：${entry.reason}`);
@@ -1161,6 +1165,7 @@ async function runActiveModelProbe(
         // `PROXY_ROUTING_ENABLED` and the probe config's `syncToRouting`, whereas
         // `runPostRefreshProbeIfEnabled` writes it on a per-site switch alone.
         nonSuccessVerdict: 'strict',
+        ...(streamingSiteIds.has(site.id) ? { stream: true } : {}),
         ...(userAgent ? { userAgent } : {}),
         ...(forcedEndpoint ? { forcedEndpoint } : {}),
       });

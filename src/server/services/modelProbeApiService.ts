@@ -1,7 +1,13 @@
 import { asc, desc, eq, inArray } from 'drizzle-orm';
 
 import { loadModelProbeHeaders, saveModelProbeHeaders } from './modelProbeHeadersService.js';
+import { listModelProbeStreamingSiteIds, loadModelProbeSiteStream, saveModelProbeSiteStream } from './modelProbeSiteStreamService.js';
 import { listConnectionManagementSiteIds } from './connectionManagementSiteScopeService.js';
+import {
+  createModelProbeBalanceLookup,
+  listLatestModelProbeBalanceRefresh,
+  type ModelProbeBalanceSnapshot,
+} from './modelProbeBalanceSnapshotService.js';
 
 import { db, schema } from '../db/index.js';
 import { normalizeModelProbeEndpointType } from '../../shared/modelProbeEndpointTypes.js';
@@ -297,9 +303,18 @@ export function toModelProbePreviewResponse(preview: ModelProbePreview): ModelPr
   };
 }
 
-export type ModelProbeResultResponse = Omit<ModelProbeResultView, 'reason'> & { reason: string | null };
+export type ModelProbeResultResponse = Omit<ModelProbeResultView, 'reason'> & {
+  reason: string | null;
+  balanceRefresh?: ModelProbeBalanceSnapshot;
+};
 
-export function toModelProbeResultResponse(item: ModelProbeResultView): ModelProbeResultResponse {
+export function toModelProbeResultResponses(items: ModelProbeResultView[]): ModelProbeResultResponse[] {
+  const refresh = listLatestModelProbeBalanceRefresh(items.map((item) => item.siteId));
+  const balanceFor = createModelProbeBalanceLookup(refresh);
+  return items.map((item) => toModelProbeResultResponse(item, balanceFor(item)));
+}
+
+function toModelProbeResultResponse(item: ModelProbeResultView, balanceRefresh?: ModelProbeBalanceSnapshot): ModelProbeResultResponse {
   return {
     id: item.id,
     siteId: item.siteId,
@@ -307,6 +322,7 @@ export function toModelProbeResultResponse(item: ModelProbeResultView): ModelPro
     accountId: item.accountId,
     accountUsername: item.accountUsername,
     balance: item.balance,
+    ...(balanceRefresh && { balanceRefresh }),
     tokenId: item.tokenId,
     // An operator-authored label, not a credential: the key's VALUE is never
     // selected into the view this projects from.
@@ -531,6 +547,7 @@ export type ModelProbeSiteView = {
   platform: string;
   status: string;
   probeEndpointType: ModelProbeEndpointType;
+  probeStream: boolean;
   probeUserAgent: string;
   probeHeaders: Record<string, string>;
   modelProbeEnabled: boolean;
@@ -560,7 +577,7 @@ function toSiteView(row: {
   probeEndpointType: string | null;
   probeUserAgent: string | null;
   modelProbeEnabled: boolean | null;
-}, probeHeaders: Record<string, string>): ModelProbeSiteView {
+}, probeHeaders: Record<string, string>, probeStream: boolean): ModelProbeSiteView {
   return {
     id: row.id,
     name: row.name,
@@ -570,6 +587,7 @@ function toSiteView(row: {
     // The column is plain text and a legacy or hand-edited row can hold anything,
     // so normalize on read the way every other probe reader does.
     probeEndpointType: normalizeModelProbeEndpointType(row.probeEndpointType),
+    probeStream,
     probeUserAgent: row.probeUserAgent ?? '',
     probeHeaders,
     modelProbeEnabled: row.modelProbeEnabled !== false,
@@ -591,7 +609,8 @@ export async function listModelProbeSites(): Promise<ModelProbeSiteView[]> {
     )
     .all();
 
-  return Promise.all(rows.map(async (row) => toSiteView(row, await loadModelProbeHeaders(row.id))));
+  const streamingSiteIds = await listModelProbeStreamingSiteIds();
+  return Promise.all(rows.map(async (row) => toSiteView(row, await loadModelProbeHeaders(row.id), streamingSiteIds.has(row.id))));
 }
 
 /**
@@ -607,37 +626,41 @@ export async function updateModelProbeSiteConfig(
   siteId: number,
   patch: {
     probeEndpointType?: ModelProbeEndpointType;
+    probeStream?: boolean;
     probeUserAgent?: string;
     probeHeaders?: Record<string, string>;
     modelProbeEnabled?: boolean;
   },
 ): Promise<ModelProbeSiteView | null> {
-  const existing = await db.select(siteViewColumns)
-    .from(schema.sites)
-    .where(eq(schema.sites.id, siteId))
-    .get();
-  if (!existing) return null;
-
-  if (patch.probeHeaders !== undefined) await saveModelProbeHeaders(siteId, patch.probeHeaders);
-
-  const updates: Record<string, unknown> = {};
-  if (patch.probeEndpointType !== undefined) updates.probeEndpointType = patch.probeEndpointType;
-  if (patch.probeUserAgent !== undefined) updates.probeUserAgent = patch.probeUserAgent;
-  if (patch.modelProbeEnabled !== undefined) updates.modelProbeEnabled = patch.modelProbeEnabled;
-
-  if (Object.keys(updates).length > 0) {
-    updates.updatedAt = new Date().toISOString();
-    await db.update(schema.sites)
-      .set(updates)
+  return db.transaction(async (tx) => {
+    const existing = await tx.select(siteViewColumns)
+      .from(schema.sites)
       .where(eq(schema.sites.id, siteId))
-      .run();
-  }
+      .get();
+    if (!existing) return null;
 
-  const row = await db.select(siteViewColumns)
-    .from(schema.sites)
-    .where(eq(schema.sites.id, siteId))
-    .get();
-  return row ? toSiteView(row, await loadModelProbeHeaders(siteId)) : null;
+    if (patch.probeHeaders !== undefined) await saveModelProbeHeaders(siteId, patch.probeHeaders, tx);
+    if (patch.probeStream !== undefined) await saveModelProbeSiteStream(siteId, patch.probeStream, tx);
+
+    const updates: Record<string, unknown> = {};
+    if (patch.probeEndpointType !== undefined) updates.probeEndpointType = patch.probeEndpointType;
+    if (patch.probeUserAgent !== undefined) updates.probeUserAgent = patch.probeUserAgent;
+    if (patch.modelProbeEnabled !== undefined) updates.modelProbeEnabled = patch.modelProbeEnabled;
+
+    if (Object.keys(updates).length > 0) {
+      updates.updatedAt = new Date().toISOString();
+      await tx.update(schema.sites)
+        .set(updates)
+        .where(eq(schema.sites.id, siteId))
+        .run();
+    }
+
+    const row = await tx.select(siteViewColumns)
+      .from(schema.sites)
+      .where(eq(schema.sites.id, siteId))
+      .get();
+    return row ? toSiteView(row, await loadModelProbeHeaders(siteId, tx), await loadModelProbeSiteStream(siteId, tx)) : null;
+  });
 }
 
 export type ModelProbeRunRequest = {

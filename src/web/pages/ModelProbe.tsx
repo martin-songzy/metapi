@@ -2,8 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   api,
   type ModelProbeConfig,
-  type ModelProbeBalanceRefresh,
-  type ModelProbeTask,
   type ModelProbeConfigLimits,
   type ModelProbeSite,
 } from '../api.js';
@@ -42,7 +40,6 @@ export default function ModelProbe() {
    * into its filters.
    */
   const [resultsRefreshToken, setResultsRefreshToken] = useState(0);
-  const [balanceRefresh, setBalanceRefresh] = useState<ModelProbeBalanceRefresh>();
   const [activeTab, setActiveTab] = useState<'probe' | 'settings'>('probe');
 
   const load = useCallback(async (silent = false) => {
@@ -56,6 +53,7 @@ export default function ModelProbe() {
       setConfig(configResponse.config);
       setLimits(configResponse.limits);
       setSites(Array.isArray(sitesResponse.sites) ? sitesResponse.sites : []);
+      if (silent) setResultsRefreshToken((token) => token + 1);
       setLoadError('');
       setRefreshError('');
     } catch (error: any) {
@@ -89,8 +87,7 @@ export default function ModelProbe() {
   };
 
   // Stable across renders so it never re-triggers the run panel's poll effect.
-  const handleRunFinished = useCallback((summary: ModelProbeTask['result']) => {
-    setBalanceRefresh(summary?.balanceRefresh);
+  const handleRunFinished = useCallback(() => {
     setResultsRefreshToken((prev) => prev + 1);
   }, []);
 
@@ -182,7 +179,6 @@ export default function ModelProbe() {
                 sites={sites}
                 isMobile={isMobile}
                 refreshToken={resultsRefreshToken}
-                balanceRefresh={balanceRefresh}
                 onResultsCleared={() => setResultsRefreshToken((token) => token + 1)}
               />
             </>

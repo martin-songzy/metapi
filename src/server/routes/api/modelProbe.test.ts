@@ -779,6 +779,35 @@ describe('model probe API routes', () => {
       expect(listActiveModelProbeResultsMock).toHaveBeenCalledWith({});
     });
 
+    it('returns the latest recorded balance per site without requiring the browser to run a probe', async () => {
+      const olderBalance = {
+        siteId, accountId: 90, accountUsername: '备用余额账号', siteRepresentative: true,
+        status: 'refreshed', balance: 0, refreshedAt: '2026-12-11T00:00:00Z', reason: null,
+      };
+      const otherBalance = { ...olderBalance, siteId: siteId + 1, accountId: 91 };
+      const newerFailure = {
+        ...olderBalance, status: 'failed', balance: null, refreshedAt: null, reason: '余额刷新失败，显示历史金额',
+      };
+      async function record(type: string, accounts: Array<typeof olderBalance | typeof newerFailure>) {
+        const { task } = tasks.startBackgroundTask({ type, title: 'balance fixture', notifyOnSuccess: false, notifyOnFailure: false },
+          async () => ({ balanceRefresh: { accounts } }));
+        await tasks.waitForBackgroundTaskCompletion(task.id);
+      }
+      await record(runService.ACTIVE_MODEL_PROBE_TASK_TYPE, [olderBalance, otherBalance]);
+      await record(runService.ACTIVE_MODEL_PROBE_TASK_TYPE, [newerFailure]);
+      await record('unrelated-task', [{ ...olderBalance, balance: 777 }]);
+      listActiveModelProbeResultsMock.mockResolvedValue({ items: [siteId, siteId + 1, siteId + 2].map((id, index) => ({
+        id: index + 1, siteId: id, accountId: index + 1, balance: 42, modelName: 'gpt-test', status: 'supported',
+      })), total: 3 });
+
+      const response = await app.inject({ method: 'GET', url: '/api/model-probe/results' });
+      expect(response.statusCode).toBe(200);
+      const items = response.json().items;
+      expect(items[0]).toMatchObject({ siteId, balance: 42, balanceRefresh: newerFailure });
+      expect(items[1]).toMatchObject({ siteId: siteId + 1, accountId: 2, balanceRefresh: otherBalance });
+      expect(items[2]).not.toHaveProperty('balanceRefresh');
+    });
+
     it('rejects an unknown sort field, status and non-numeric id', async () => {
       for (const query of ['sortBy=cost', 'order=ascending', 'status=maybe', 'siteId=abc', 'offset=-1']) {
         const response = await app.inject({ method: 'GET', url: `/api/model-probe/results?${query}` });

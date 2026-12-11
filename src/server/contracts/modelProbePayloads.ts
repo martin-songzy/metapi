@@ -96,6 +96,7 @@ export const probeUserAgentSchema = z.string().trim().max(MAX_PROBE_USER_AGENT_L
 
 const modelProbeSiteConfigPayloadSchema = z.object({
   probeEndpointType: probeEndpointTypeSchema.optional(),
+  probeStream: z.boolean().optional(),
   probeUserAgent: probeUserAgentSchema.optional(),
   probeHeaders: z.record(z.string(), z.string()).superRefine((headers, ctx) => {
     const seen = new Set<string>();
