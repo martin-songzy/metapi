@@ -140,11 +140,11 @@ npm run dev
 
 ## 健康检查
 
-### 受限 Codex 中转站的模型探测
+### 模型探测故障排查
 
-如果上游返回 `403` 以及 `This account only allows Codex official clients`，先在 **模型可用性 → 设置 → 站点探测设置** 中将该站点的接口类型设为 **Responses**，并配置上游要求的 User-Agent 与额外请求头。
+在 **模型可用性 → 探测结果** 查看「接口」和「原因」。`HTTP 400 / model_missing` 本身不说明模型不存在，以实际错误内容为准。若同一把 Key 流式可用、非流式返回 400，请在[站点探测设置](./configuration.md)为该站点开启流式，并选择实际支持的接口。
 
-Metapi 会为每次 Responses 探测自动生成一次性的 `session-id`，用于匹配 Codex 官方客户端的会话请求特征。不要在站点请求头中填写固定的 `session-id`。如果使用“自动”接口类型，首个候选接口返回普通 403 后，探测可能不会继续尝试其他接口。
+若 Responses 中转站返回 `403` 和 `This account only allows Codex official clients`，为该站点指定 **Responses**，按上游要求填写 User-Agent 和额外请求头。MetAPI 为每次 Responses 探测生成新的 `session-id`，不要手工填写固定值。自动模式遇到这类 403 不一定会换接口。
 
 ### 手动检查
 
