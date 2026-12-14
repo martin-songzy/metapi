@@ -1,5 +1,6 @@
 import { FastifyInstance } from "fastify";
 import { db, schema, runtimeDbDialect } from "../../db/index.js";
+import { deleteModelProbeKeyConfigs } from "../../services/modelProbeKeyConfigService.js";
 import { insertAndGetById } from "../../db/insertHelpers.js";
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { refreshBalance } from "../../services/balanceService.js";
@@ -1596,6 +1597,7 @@ export async function accountsRoutes(app: FastifyInstance) {
     async (request) => {
       const id = parseInt(request.params.id);
       await db.delete(schema.accounts).where(eq(schema.accounts.id, id)).run();
+      await deleteModelProbeKeyConfigs(db, id);
       await rebuildRoutesBestEffort();
       return { success: true };
     },
@@ -1650,6 +1652,7 @@ export async function accountsRoutes(app: FastifyInstance) {
             .delete(schema.accounts)
             .where(eq(schema.accounts.id, id))
             .run();
+          await deleteModelProbeKeyConfigs(db, id);
           shouldRebuildRoutes = true;
         } else {
           const nextStatus = action === "enable" ? "active" : "disabled";

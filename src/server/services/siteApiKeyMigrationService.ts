@@ -1,5 +1,6 @@
 import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
+import { deleteModelProbeKeyConfigs } from './modelProbeKeyConfigService.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
 import { getCredentialModeFromExtraConfig, mergeAccountExtraConfig } from './accountExtraConfig.js';
 
@@ -89,6 +90,7 @@ export async function migrateSiteApiKeysToAccounts(): Promise<SiteApiKeyMigratio
 
       if (childTokens.length === 1 && normalizeTokenValue(childTokens[0]?.token) === siteApiKey) {
         await db.delete(schema.accountTokens).where(eq(schema.accountTokens.id, childTokens[0]!.id)).run();
+        await deleteModelProbeKeyConfigs(db, targetAccount.id, childTokens[0]!.id);
         // Application-level cascade (Q18), and unlike the sync path's placeholder
         // cleanup this one really can orphan rows: the mirror token holds a usable
         // value identical to the site's API key, so a probe would have accepted it

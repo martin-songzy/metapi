@@ -12,6 +12,7 @@ import {
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { maskCredentialInText } from './modelProbeSecrets.js';
 import { fetchTokenAccessibleModels } from './modelProbeTokenModels.js';
+import type { ModelProbeKeyConfigs } from './modelProbeKeyConfigService.js';
 
 /**
  * Read-only model discovery for the active model probe preview/run flows.
@@ -81,6 +82,7 @@ export type ModelProbeDiscoveryErrorCode =
   | 'no_credential'
   | 'credential_invalid'
   | 'base_url_unavailable'
+  | 'site_probe_disabled'
   | 'no_models';
 
 type FailedProbeKey = {
@@ -194,8 +196,8 @@ function usableCredentialValue(raw: string | null | undefined): string | null {
   return credential;
 }
 
-async function selectManagedCredential(accountId: number): Promise<string | null> {
-  const tokens: AccountTokenRow[] = await db.select()
+async function selectManagedCredential(accountId: number, tx: typeof db): Promise<string | null> {
+  const tokens: AccountTokenRow[] = await tx.select()
     .from(schema.accountTokens)
     .where(and(
       eq(schema.accountTokens.accountId, accountId),
@@ -280,8 +282,8 @@ export type SelectedProbeKeys = {
  * keys never carry proxy traffic (they are a discovery axis only), so for them
  * that flag already means nothing except "should this be probed".
  */
-async function selectProbeKeys(siteId: number): Promise<SelectedProbeKeys | null> {
-  const selected = await selectProbeCredential(siteId);
+async function selectProbeKeys(siteId: number, tx: typeof db = db): Promise<SelectedProbeKeys | null> {
+  const selected = await selectProbeCredential(siteId, tx);
   if (!selected) return null;
 
   const { account } = selected;
@@ -291,8 +293,13 @@ async function selectProbeKeys(siteId: number): Promise<SelectedProbeKeys | null
   // probing agree on which credential is authoritative. When it resolved to a
   // managed row (the account carries neither apiToken nor accessToken), that row
   // keeps its real id and is skipped in the loop below rather than probed twice.
+  const tokens: AccountTokenRow[] = await tx.select()
+    .from(schema.accountTokens)
+    .where(eq(schema.accountTokens.accountId, account.id))
+    .orderBy(asc(schema.accountTokens.id))
+    .all();
   const primaryTokenId = selected.credentialKind === 'managed_token'
-    ? await resolveManagedCredentialTokenId(account.id, selected.credential)
+    ? tokens.find((token) => isUsableAccountToken(token) && usableCredentialValue(token.token) === selected.credential)?.id
     : PRIMARY_PROBE_TOKEN_ID;
 
   keys.push({
@@ -302,12 +309,6 @@ async function selectProbeKeys(siteId: number): Promise<SelectedProbeKeys | null
     credentialKind: selected.credentialKind,
     skipReason: null,
   });
-
-  const tokens: AccountTokenRow[] = await db.select()
-    .from(schema.accountTokens)
-    .where(eq(schema.accountTokens.accountId, account.id))
-    .orderBy(asc(schema.accountTokens.id))
-    .all();
 
   const duplicateTokenNames: string[] = [];
 
@@ -359,19 +360,13 @@ async function selectProbeKeys(siteId: number): Promise<SelectedProbeKeys | null
   return { account, keys, duplicateTokenNames };
 }
 
-/** Maps a resolved managed credential back to its row id, for dedupe against additional keys. */
-async function resolveManagedCredentialTokenId(accountId: number, credential: string): Promise<number | null> {
-  const tokens: AccountTokenRow[] = await db.select()
-    .from(schema.accountTokens)
-    .where(eq(schema.accountTokens.accountId, accountId))
-    .orderBy(asc(schema.accountTokens.id))
-    .all();
-
-  for (const token of [...tokens].sort((left, right) => (left.id ?? 0) - (right.id ?? 0))) {
-    if (usableCredentialValue(token.token) === credential) return token.id ?? null;
-  }
-
-  return null;
+// Deliberately do not spread a candidate: it contains the raw credential.
+export async function listProbeKeyLabels(siteId: number, tx: typeof db = db) {
+  const selected = await selectProbeKeys(siteId, tx);
+  if (!selected) return [];
+  return selected.keys.map(({ tokenId, tokenName, skipReason }, index) => ({
+    accountId: selected.account.id, tokenId, tokenName, isPrimary: index === 0, skipReason,
+  }));
 }
 
 /**
@@ -379,12 +374,12 @@ async function resolveManagedCredentialTokenId(accountId: number, credential: st
  * one that carries a usable credential, preferring `apiToken`, then
  * `accessToken`, then a managed ready `account_tokens` row.
  */
-async function selectProbeCredential(siteId: number): Promise<SelectedCredential | null> {
+async function selectProbeCredential(siteId: number, tx: typeof db = db): Promise<SelectedCredential | null> {
   // `status` is nullable (schema.ts), and the rest of the repo reads a null
   // status as active via `(status || 'active') === 'active'`. Excluding NULL in
   // SQL would leave a legacy account unpreviewable behind a misleading
   // "no credential" error, so match the same semantics here.
-  const accounts: AccountRow[] = await db.select()
+  const accounts: AccountRow[] = await tx.select()
     .from(schema.accounts)
     .where(and(
       eq(schema.accounts.siteId, siteId),
@@ -411,7 +406,7 @@ async function selectProbeCredential(siteId: number): Promise<SelectedCredential
     const accessToken = usableCredentialValue(account.accessToken);
     if (accessToken) return { account, credential: accessToken, credentialKind: 'access_token' };
 
-    const managed = await selectManagedCredential(account.id);
+    const managed = await selectManagedCredential(account.id, tx);
     if (managed) return { account, credential: managed, credentialKind: 'managed_token' };
   }
 
@@ -673,6 +668,7 @@ async function withKeyDiscoveryDeadline<T>(
 /** Discover each usable key's current models, without reading historical catalogs. */
 export async function discoverProbeKeysForActiveProbe(input: {
   siteId: number;
+  keyConfigs?: ModelProbeKeyConfigs;
   timeoutMs: number;
 }): Promise<ModelProbeKeyDiscoveryResult> {
   const site: SiteRow | undefined = await db.select()
@@ -690,6 +686,15 @@ export async function discoverProbeKeysForActiveProbe(input: {
     throw new ModelProbeDiscoveryError('no_credential', '该站点没有携带可用凭据的活跃账号，请先为账号补充 API Key 或访问令牌');
   }
   const { account, keys, duplicateTokenNames } = selected;
+  for (const key of keys) {
+    if (input.keyConfigs?.get(site, account.id, key.tokenId).modelProbeEnabled === false) {
+      key.skipReason ??= 'disabled';
+      key.credential = null;
+    }
+  }
+  if (keys.every((key) => key.skipReason)) {
+    throw new ModelProbeDiscoveryError('site_probe_disabled', '没有可参与检测的 Key');
+  }
   let baseUrl: string;
   try {
     baseUrl = await requireSiteApiBaseUrl(site);

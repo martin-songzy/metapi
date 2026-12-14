@@ -66,7 +66,7 @@ async function selectValue(id: string, value: string) {
   await act(async () => { select.props.onChange(value); });
 }
 
-async function saveSite(id: number) {
+async function saveSite(id: number | string) {
   expect(testId(`model-probe-site-save-${id}`).props.disabled).toBe(false);
   await act(async () => { await testId(`model-probe-site-save-${id}`).props.onClick(); });
 }
@@ -189,7 +189,7 @@ describe('ModelProbe settings tab site headers', () => {
     });
     await renderSettings();
     const visitSite = async (id: number) => {
-      if (!mobile) await selectValue('model-probe-site-selector', String(id));
+      await selectValue('model-probe-site-selector', String(id));
     };
     const expectSiteLocked = (id: number, locked: boolean) => {
       const headers = testId(`model-probe-site-headers-${id}`);
@@ -306,15 +306,38 @@ describe('ModelProbe settings tab site headers', () => {
     expect(testId('model-probe-site-save-1').props.disabled).toBe(false);
   });
 
-  it('provides the same editor and save on mobile without a second site selector', async () => {
+  it('saves only one key and keeps its sibling draft when changing sites', async () => {
+    const profile = { accountId: 10, tokenId: 0, tokenName: '', isPrimary: true, skipReason: null,
+      probeEndpointType: 'chat' as const, probeUserAgent: '', modelProbeEnabled: true, probeStream: false, probeHeaders: {} };
+    sites[0]!.keys = [profile, { ...profile, tokenId: 20, tokenName: 'extra', isPrimary: false }];
+    apiMock.saveModelProbeSiteConfig.mockImplementation(async (_id, payload) => ({ site: {
+      ...sites[0], keys: sites[0]!.keys!.map((key) => key.tokenId === payload.tokenId ? { ...key, ...payload } : key),
+    } }));
+    await renderSettings();
+    await selectValue('model-probe-site-stream-1-10-0', 'stream');
+    await selectValue('model-probe-site-endpoint-1-10-20', 'responses');
+    await saveSite('1-10-20');
+    expect(apiMock.saveModelProbeSiteConfig).toHaveBeenCalledWith(1, {
+      accountId: 10, tokenId: 20, probeEndpointType: 'responses', probeStream: false,
+      modelProbeEnabled: true, probeHeaders: {}, probeUserAgent: '',
+    });
+    await selectValue('model-probe-site-selector', '2');
+    await selectValue('model-probe-site-selector', '1');
+    await saveSite('1-10-0');
+    expect(apiMock.saveModelProbeSiteConfig).toHaveBeenLastCalledWith(1, expect.objectContaining({ tokenId: 0, probeStream: true }));
+  });
+
+  it('provides the same editor and one site selector on mobile', async () => {
     viewport.isMobile = true;
     await renderSettings();
-    expect(root.root.findAll((node) => node.props['data-testid'] === 'model-probe-site-selector')).toHaveLength(0);
+    expect(root.root.findAllByType(ModernSelect).filter((node) => node.props['data-testid'] === 'model-probe-site-selector')).toHaveLength(1);
     await changeHeader('值', 'mobile-a');
+    await selectValue('model-probe-site-selector', '2');
     await clickText('添加请求头', testId('model-probe-site-headers-2'));
     await changeHeader('请求头', 'x-mobile', 1, '站点 B');
     await changeHeader('值', 'mobile-b', 1, '站点 B');
     await saveSite(2);
+    await selectValue('model-probe-site-selector', '1');
     expect(headerInput('值').props.value).toBe('mobile-a');
     await saveSite(1);
     expect(apiMock.saveModelProbeSiteConfig).toHaveBeenLastCalledWith(1, expect.objectContaining({ probeHeaders: { 'x-client': 'mobile-a' } }));

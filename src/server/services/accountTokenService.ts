@@ -1,5 +1,6 @@
 ﻿import { and, eq, ne } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
+import { deleteModelProbeKeyConfigs } from './modelProbeKeyConfigService.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
 import { getCredentialModeFromExtraConfig } from './accountExtraConfig.js';
 
@@ -389,6 +390,7 @@ export async function syncTokensFromUpstream(accountId: number, upstreamTokens: 
           await db.delete(schema.accountTokens)
             .where(eq(schema.accountTokens.id, placeholder.id))
             .run();
+          await deleteModelProbeKeyConfigs(db, placeholder.accountId, placeholder.id);
           // Same application-level cascade as the delete endpoint (Q18):
           // `model_probe_key_results.token_id` carries a sentinel for account-level
           // primary keys, so it is not a real foreign key and nothing cleans up

@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db, schema } from '../../db/index.js';
+import { deleteModelProbeKeyConfigs } from '../modelProbeKeyConfigService.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
 import {
   getProxyRefFromExtraConfig,
@@ -374,6 +375,7 @@ async function revertPersistedOauthAccount(input: {
 }) {
   if (input.created) {
     await db.delete(schema.accounts).where(eq(schema.accounts.id, input.accountId)).run();
+    await deleteModelProbeKeyConfigs(db, input.accountId);
     return;
   }
 
@@ -986,6 +988,7 @@ export async function deleteOauthConnection(accountId: number) {
     throw new Error('account is not managed by oauth');
   }
   await db.delete(schema.accounts).where(eq(schema.accounts.id, accountId)).run();
+  await deleteModelProbeKeyConfigs(db, accountId);
   await routeRefreshWorkflow.rebuildRoutesOnly();
   return { success: true };
 }
@@ -1026,6 +1029,7 @@ export async function deleteOauthConnectionsBatch(accountIds: number[]) {
     await db.delete(schema.accounts)
       .where(inArray(schema.accounts.id, deletableIds))
       .run();
+    for (const id of deletableIds) await deleteModelProbeKeyConfigs(db, id);
     await routeRefreshWorkflow.rebuildRoutesOnly();
   }
 

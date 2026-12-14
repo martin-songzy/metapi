@@ -28,7 +28,7 @@ import {
   type ModelProbeLiveFailure,
   type ProbeKeySkipReason,
 } from './modelProbeDiscoveryService.js';
-import { listModelProbeStreamingSiteIds } from './modelProbeSiteStreamService.js';
+import { loadModelProbeKeyConfigs, type ModelProbeKeyConfigs, type ModelProbeKeyConfig } from './modelProbeKeyConfigService.js';
 import { refreshBalance } from './balanceService.js';
 import { chooseModelProbePrompt } from './modelProbePrompts.js';
 import { maskCredentialInText } from './modelProbeSecrets.js';
@@ -413,6 +413,7 @@ type AccountRow = typeof schema.accounts.$inferSelect;
  * probe loop can skip on structure rather than on a truthiness check.
  */
 type DiscoveryKeyOutcome = {
+  config: ModelProbeKeyConfig;
   tokenId: number;
   tokenName: string;
   /**
@@ -592,6 +593,7 @@ function truncate(value: string, max: number): string {
  * this one's. The exclusion is reported rather than silent.
  */
 async function resolveTargetSites(scope: ModelProbeScope): Promise<{
+  keyConfigs: ModelProbeKeyConfigs;
   sites: SiteRow[];
   skipped: ModelProbeSkippedSite[];
 }> {
@@ -611,6 +613,7 @@ async function resolveTargetSites(scope: ModelProbeScope): Promise<{
   const requested = scope.kind === 'ids' ? new Set(scope.siteIds) : null;
   const selected = rows.filter((row) => connectedSiteIds.has(row.id)
     && (!requested || requested.has(row.id)));
+  const keyConfigs = await loadModelProbeKeyConfigs(selected);
   const rowsById = new Map(rows.map((row) => [row.id, row]));
 
   const sites: SiteRow[] = [];
@@ -625,7 +628,7 @@ async function resolveTargetSites(scope: ModelProbeScope): Promise<{
       });
       continue;
     }
-    if (row.modelProbeEnabled === false) {
+    if (row.modelProbeEnabled === false && !keyConfigs.enabledSites.has(row.id)) {
       skipped.push({
         siteId: row.id,
         siteName: row.name,
@@ -653,7 +656,7 @@ async function resolveTargetSites(scope: ModelProbeScope): Promise<{
     }
   }
 
-  return { sites, skipped };
+  return { sites, skipped, keyConfigs };
 }
 
 /** Runs `worker` over `items` with at most `limit` in flight at any moment. */
@@ -678,6 +681,7 @@ async function mapWithConcurrency<T>(
 }
 
 async function discoverAcrossSites(input: {
+  keyConfigs: ModelProbeKeyConfigs;
   sites: SiteRow[];
   probeConfig: ModelProbeConfig;
   interestPatterns: RegExp[];
@@ -693,6 +697,7 @@ async function discoverAcrossSites(input: {
     async (site) => {
       try {
         const discovery = await discoverProbeKeysForActiveProbe({
+          keyConfigs: input.keyConfigs,
           siteId: site.id,
           timeoutMs: input.probeConfig.modelListTimeoutSec * 1_000,
         });
@@ -705,6 +710,7 @@ async function discoverAcrossSites(input: {
           tokenId: key.tokenId,
           tokenName: key.tokenName,
           isPrimary: index === 0,
+          config: input.keyConfigs.get(discovery.site, discovery.account.id, key.tokenId),
           credential: key.credential,
           skipReason: key.skipReason,
           discovered: key.models,
@@ -717,8 +723,7 @@ async function discoverAcrossSites(input: {
         const outcome: DiscoveryOutcome = {
           site: discovery.site,
           account: discovery.account,
-          // Non-null by contract: `discoverProbeKeysForActiveProbe` throws rather
-          // than returning a primary key without a credential.
+          // A disabled primary must never promote a secondary to the routing source.
           credential: primary?.credential || '',
           source: primary?.source ?? 'live',
           discovered: discovery.models,
@@ -800,8 +805,9 @@ export async function previewActiveModelProbe(input?: { siteIds?: number[] }): P
   const { patterns, invalid } = compileInterestPatterns(resolveEnabledInterestPatterns(probeConfig));
 
   // Throws on an explicitly empty or unusable scope, before any discovery call.
-  const { sites, skipped: skippedSites } = await resolveTargetSites(resolveModelProbeScope(input?.siteIds));
+  const { sites, skipped: skippedSites, keyConfigs } = await resolveTargetSites(resolveModelProbeScope(input?.siteIds));
   const { outcomes, skipped: discoverySkips } = await discoverAcrossSites({
+    keyConfigs,
     sites,
     probeConfig,
     interestPatterns: patterns,
@@ -914,10 +920,7 @@ async function runActiveModelProbe(
   const taskId = await taskIdPromise;
   const log = (message: string) => { appendBackgroundTaskLog(taskId, message); };
 
-  const [probeConfig, streamingSiteIds] = await Promise.all([
-    loadModelProbeConfig(),
-    listModelProbeStreamingSiteIds(),
-  ]);
+  const probeConfig = await loadModelProbeConfig();
   const { patterns, invalid } = compileInterestPatterns(resolveEnabledInterestPatterns(probeConfig));
   for (const entry of invalid) {
     log(`忽略无效的模型兴趣正则 "${entry.source}"：${entry.reason}`);
@@ -926,7 +929,7 @@ async function runActiveModelProbe(
     log('未配置有效的模型兴趣正则，本次不会探测任何模型（空列表按设计匹配 0 个模型）');
   }
 
-  const { sites, skipped: siteSkips } = await resolveTargetSites(scope);
+  const { sites, skipped: siteSkips, keyConfigs } = await resolveTargetSites(scope);
   for (const skip of siteSkips) {
     log(`跳过站点 ${skip.siteName}（${skip.code}）：${skip.message}`);
   }
@@ -938,6 +941,7 @@ async function runActiveModelProbe(
   }> = [];
   const { outcomes, skipped: discoverySkips } = await discoverAcrossSites({
     sites,
+    keyConfigs,
     probeConfig,
     interestPatterns: patterns,
     onSite: (outcome) => {
@@ -1135,8 +1139,9 @@ async function runActiveModelProbe(
     // latter is exactly what the key axis exists to prevent. `targets` was built
     // only from keys carrying a usable value, so this is non-empty by construction.
     const credential = target.key.credential || '';
-    const userAgent = resolveModelProbeUserAgent(probeConfig, site.probeUserAgent);
-    const endpointType = normalizeModelProbeEndpointType(site.probeEndpointType);
+    const keyConfig = target.key.config;
+    const userAgent = resolveModelProbeUserAgent(probeConfig, keyConfig.probeUserAgent);
+    const endpointType = normalizeModelProbeEndpointType(keyConfig.probeEndpointType);
     // 'auto' keeps the capability-derived endpoint with cross-protocol fallback;
     // anything else pins one endpoint so the verdict describes what was chosen.
     const forcedEndpoint = endpointType === 'auto' ? undefined : endpointType as UpstreamEndpoint;
@@ -1165,7 +1170,8 @@ async function runActiveModelProbe(
         // `PROXY_ROUTING_ENABLED` and the probe config's `syncToRouting`, whereas
         // `runPostRefreshProbeIfEnabled` writes it on a per-site switch alone.
         nonSuccessVerdict: 'strict',
-        ...(streamingSiteIds.has(site.id) ? { stream: true } : {}),
+        probeHeaders: keyConfig.probeHeaders,
+        ...(keyConfig.probeStream ? { stream: true } : {}),
         ...(userAgent ? { userAgent } : {}),
         ...(forcedEndpoint ? { forcedEndpoint } : {}),
       });

@@ -519,7 +519,7 @@ export function siteUserAgentOptions(
 }
 
 export function siteDraftFromSite(
-  site: ModelProbeSite,
+  site: Pick<ModelProbeSite, 'probeHeaders' | 'probeEndpointType' | 'probeStream' | 'probeUserAgent' | 'modelProbeEnabled'>,
   presets: readonly ModelProbeUserAgentPreset[],
 ): ModelProbeSiteDraft {
   const stored = String(site.probeUserAgent ?? '').trim();

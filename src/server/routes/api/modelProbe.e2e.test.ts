@@ -27,6 +27,8 @@ import type { AddressInfo } from 'node:net';
 
 const PROBE_CREDENTIAL = 'probe-credential-abcdef1234567890';
 
+import { eq } from 'drizzle-orm';
+
 type UpstreamRequestRecord = {
   method: string;
   /** Protocol path with the per-site prefix stripped, e.g. `/v1/messages`. */
@@ -35,6 +37,7 @@ type UpstreamRequestRecord = {
   rawPath: string;
   userAgent: string;
   authorization: string;
+  probeHeader: string;
   body: Record<string, unknown> | null;
 };
 
@@ -101,6 +104,7 @@ function startFakeUpstream(): Promise<Server> {
         rawPath: url.pathname,
         userAgent: String(request.headers['user-agent'] ?? ''),
         authorization: String(request.headers.authorization ?? ''),
+        probeHeader: String(request.headers['x-probe-key'] ?? ''),
         body,
       };
       upstreamRequests.push(record);
@@ -518,6 +522,52 @@ describe('active model probe end to end', () => {
       status: 'supported',
       endpointUsed: 'messages',
     });
+  }, 60_000);
+
+  it('isolates settings and excludes disabled keys from web and remote requests', async () => {
+    const siteId = await insertSite({ slug: 'profiles', name: 'profiles', probeEndpointType: 'chat' });
+    const accountId = await insertAccount(siteId);
+    const other = await insertAccount(siteId, { username: 'secondary' });
+    const token = await server.db.insert(server.schema.accountTokens).values({
+      accountId, name: 'working', token: 'sk-working-e2e', enabled: true, valueStatus: 'ready',
+    }).returning({ id: server.schema.accountTokens.id }).get();
+    const path = `/api/model-probe/sites/${siteId}`;
+    const primary = { accountId, tokenId: 0, modelProbeEnabled: false, probeEndpointType: 'chat',
+      probeStream: false, probeUserAgent: 'first/1', probeHeaders: { 'x-probe-key': 'first' } };
+    const extra = { ...primary, tokenId: token.id, modelProbeEnabled: true, probeEndpointType: 'responses',
+      probeStream: true, probeUserAgent: 'extra/1', probeHeaders: { 'x-probe-key': 'extra' } };
+    expect((await api('PUT', path, { ...primary, accountId: other })).status).toBe(409);
+    expect((await api('PUT', path, { ...extra, tokenId: token.id + 1 })).status).toBe(409);
+    expect((await api('PUT', path, { ...extra, probeHeaders: { bad: 'a\nb' } })).status).toBe(400);
+    await api('PUT', path, { modelProbeEnabled: false });
+    expect((await api('PUT', path, primary)).status).toBe(200);
+    const saved = await api('PUT', path, extra);
+    expect(saved.payload.site).toMatchObject({ modelProbeEnabled: true, keys: [primary, extra] });
+    const listed = await api('GET', '/api/model-probe/sites');
+    expect(JSON.stringify(listed.payload)).not.toContain(PROBE_CREDENTIAL);
+    expect(JSON.stringify(listed.payload)).not.toContain('sk-working-e2e');
+    expect(upstreamRequests).toEqual([]);
+    await putConfig({ interestPatterns: ['^probe-model$'] });
+    upstreamModels = ['probe-model'];
+    probeResponder = ({ body }) => body?.stream ? {
+      status: 200, contentType: 'text/event-stream',
+      body: 'data: {"type":"response.output_text.delta","delta":"OK"}\n\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\n',
+    } : chatOk();
+    const run = await api('POST', '/api/remote-probe/run', { siteIds: [siteId], timeout: 10_000 });
+    expect(run.payload.available).toMatchObject([{ keyName: 'working', isPrimary: false }]);
+    expect(upstreamRequests.every((r) => r.authorization === 'Bearer sk-working-e2e')).toBe(true);
+    expect(probePosts()).toMatchObject([{ path: '/v1/responses', userAgent: 'extra/1', probeHeader: 'extra', body: { stream: true } }]);
+    upstreamRequests = [];
+    await api('PUT', path, { ...extra, modelProbeEnabled: false });
+    await api('POST', '/api/model-probe/preview', { siteIds: [siteId] });
+    expect(upstreamRequests).toEqual([]);
+    await api('PUT', path, { ...primary, modelProbeEnabled: true });
+    await runProbe({ siteIds: [siteId] });
+    expect(probePosts()).toMatchObject([{ path: '/v1/chat/completions', userAgent: 'first/1', probeHeader: 'first', body: { stream: false } }]);
+    await server.db.update(server.schema.accounts).set({ isPinned: true }).where(eq(server.schema.accounts.id, other)).run();
+    const switched = await api('GET', '/api/model-probe/sites');
+    expect(switched.payload.sites[0].keys).toMatchObject([{ accountId: other, tokenId: 0, probeUserAgent: '', modelProbeEnabled: false }]);
+    expect((await api('PUT', path, primary)).status).toBe(409);
   }, 60_000);
 
   it('uses the selected site response mode against a Responses upstream that rejects non-streaming', async () => {

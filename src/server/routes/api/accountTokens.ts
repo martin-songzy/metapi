@@ -1,6 +1,7 @@
 ﻿import { FastifyInstance } from 'fastify';
 import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../../db/index.js';
+import { deleteModelProbeKeyConfigs } from '../../services/modelProbeKeyConfigService.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
 import {
   ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING,
@@ -753,6 +754,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     }
 
     await db.delete(schema.accountTokens).where(eq(schema.accountTokens.id, tokenId)).run();
+    await deleteModelProbeKeyConfigs(db, existing.accountId, tokenId);
 
     // Application-level cascade (Q18). `model_probe_key_results.token_id` holds a
     // sentinel for account-level primary keys, so it cannot be a real foreign key

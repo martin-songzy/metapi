@@ -1,7 +1,10 @@
 import { asc, desc, eq, inArray } from 'drizzle-orm';
 
-import { loadModelProbeHeaders, saveModelProbeHeaders } from './modelProbeHeadersService.js';
-import { listModelProbeStreamingSiteIds, loadModelProbeSiteStream, saveModelProbeSiteStream } from './modelProbeSiteStreamService.js';
+import { saveModelProbeHeaders } from './modelProbeHeadersService.js';
+import { saveModelProbeSiteStream } from './modelProbeSiteStreamService.js';
+import { listProbeKeyLabels } from './modelProbeDiscoveryService.js';
+import { loadModelProbeKeyConfigs, saveModelProbeKeyConfig, type ModelProbeKeyConfig, type ModelProbeKeyConfigs } from './modelProbeKeyConfigService.js';
+import type { ModelProbeSiteConfigPayload } from '../contracts/modelProbePayloads.js';
 import { listConnectionManagementSiteIds } from './connectionManagementSiteScopeService.js';
 import {
   createModelProbeBalanceLookup,
@@ -10,8 +13,6 @@ import {
 } from './modelProbeBalanceSnapshotService.js';
 
 import { db, schema } from '../db/index.js';
-import { normalizeModelProbeEndpointType } from '../../shared/modelProbeEndpointTypes.js';
-import type { ModelProbeEndpointType } from '../../shared/modelProbeEndpointTypes.js';
 import type { BackgroundTask, BackgroundTaskLogEntry } from './backgroundTaskService.js';
 import {
   MODEL_PROBE_MAX_PATTERN_COUNT,
@@ -540,17 +541,13 @@ export async function applyModelProbeConfigPatch(patch: Record<string, unknown>)
   return saveModelProbeConfig({ ...current, ...supplied });
 }
 
-export type ModelProbeSiteView = {
+export type ModelProbeSiteView = ModelProbeKeyConfig & {
   id: number;
   name: string;
   url: string;
   platform: string;
   status: string;
-  probeEndpointType: ModelProbeEndpointType;
-  probeStream: boolean;
-  probeUserAgent: string;
-  probeHeaders: Record<string, string>;
-  modelProbeEnabled: boolean;
+  keys: Array<Awaited<ReturnType<typeof listProbeKeyLabels>>[number] & ModelProbeKeyConfig>;
 };
 
 /**
@@ -568,29 +565,15 @@ const siteViewColumns = {
   modelProbeEnabled: schema.sites.modelProbeEnabled,
 };
 
-function toSiteView(row: {
-  id: number;
-  name: string;
-  url: string;
-  platform: string;
-  status: string | null;
-  probeEndpointType: string | null;
-  probeUserAgent: string | null;
-  modelProbeEnabled: boolean | null;
-}, probeHeaders: Record<string, string>, probeStream: boolean): ModelProbeSiteView {
+async function toSiteView(row: Pick<typeof schema.sites.$inferSelect, keyof typeof siteViewColumns>, configs: ModelProbeKeyConfigs): Promise<ModelProbeSiteView> {
+  const defaults = configs.get(row);
+  const keys = (await listProbeKeyLabels(row.id)).map((key) => ({
+    ...key, ...configs.get(row, key.accountId, key.tokenId),
+  }));
   return {
-    id: row.id,
-    name: row.name,
-    url: row.url,
-    platform: row.platform,
-    status: row.status || 'active',
-    // The column is plain text and a legacy or hand-edited row can hold anything,
-    // so normalize on read the way every other probe reader does.
-    probeEndpointType: normalizeModelProbeEndpointType(row.probeEndpointType),
-    probeStream,
-    probeUserAgent: row.probeUserAgent ?? '',
-    probeHeaders,
-    modelProbeEnabled: row.modelProbeEnabled !== false,
+    id: row.id, name: row.name, url: row.url, platform: row.platform, status: row.status || 'active',
+    ...defaults, keys,
+    modelProbeEnabled: keys.length ? keys.some((key) => key.modelProbeEnabled && !key.skipReason) : defaults.modelProbeEnabled,
   };
 }
 
@@ -609,8 +592,8 @@ export async function listModelProbeSites(): Promise<ModelProbeSiteView[]> {
     )
     .all();
 
-  const streamingSiteIds = await listModelProbeStreamingSiteIds();
-  return Promise.all(rows.map(async (row) => toSiteView(row, await loadModelProbeHeaders(row.id), streamingSiteIds.has(row.id))));
+  const configs = await loadModelProbeKeyConfigs(rows);
+  return Promise.all(rows.map((row) => toSiteView(row, configs)));
 }
 
 /**
@@ -624,21 +607,21 @@ export async function listModelProbeSites(): Promise<ModelProbeSiteView[]> {
  */
 export async function updateModelProbeSiteConfig(
   siteId: number,
-  patch: {
-    probeEndpointType?: ModelProbeEndpointType;
-    probeStream?: boolean;
-    probeUserAgent?: string;
-    probeHeaders?: Record<string, string>;
-    modelProbeEnabled?: boolean;
-  },
-): Promise<ModelProbeSiteView | null> {
-  return db.transaction(async (tx) => {
+  patch: ModelProbeSiteConfigPayload,
+): Promise<ModelProbeSiteView | null | 'stale_key'> {
+  const saved = await db.transaction(async (tx) => {
     const existing = await tx.select(siteViewColumns)
       .from(schema.sites)
       .where(eq(schema.sites.id, siteId))
       .get();
     if (!existing) return null;
 
+    if ('accountId' in patch) {
+      const keys = await listProbeKeyLabels(siteId, tx);
+      if (!keys.some((key) => key.accountId === patch.accountId && key.tokenId === patch.tokenId)) return 'stale_key' as const;
+      await saveModelProbeKeyConfig({ siteId, ...patch }, tx);
+      return existing;
+    }
     if (patch.probeHeaders !== undefined) await saveModelProbeHeaders(siteId, patch.probeHeaders, tx);
     if (patch.probeStream !== undefined) await saveModelProbeSiteStream(siteId, patch.probeStream, tx);
 
@@ -659,8 +642,10 @@ export async function updateModelProbeSiteConfig(
       .from(schema.sites)
       .where(eq(schema.sites.id, siteId))
       .get();
-    return row ? toSiteView(row, await loadModelProbeHeaders(siteId, tx), await loadModelProbeSiteStream(siteId, tx)) : null;
+    return row ?? null;
   });
+  if (!saved || saved === 'stale_key') return saved;
+  return toSiteView(saved, await loadModelProbeKeyConfigs([saved]));
 }
 
 export type ModelProbeRunRequest = {

@@ -142,7 +142,7 @@ npm run dev
 
 ### 模型探测故障排查
 
-在 **模型可用性 → 探测结果** 查看「接口」和「原因」。`HTTP 400 / model_missing` 本身不说明模型不存在，以实际错误内容为准。若同一把 Key 流式可用、非流式返回 400，请在[站点探测设置](./configuration.md)为该站点开启流式，并选择实际支持的接口。
+在 **模型可用性 → 探测结果** 查看「接口」和「原因」。`HTTP 400 / model_missing` 本身不说明模型不存在，以实际错误内容为准。若同一把 Key 流式可用、非流式返回 400，请在[站点探测设置](./configuration.md)选中对应站点，为这把 Key 开启流式，并选择实际支持的接口。
 
 若 Responses 中转站返回 `403` 和 `This account only allows Codex official clients`，为该站点指定 **Responses**，按上游要求填写 User-Agent 和额外请求头。MetAPI 为每次 Responses 探测生成新的 `session-id`，不要手工填写固定值。自动模式遇到这类 403 不一定会换接口。
 

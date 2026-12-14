@@ -13,7 +13,11 @@ import {
 import { invalidateSiteProxyCache } from './siteProxy.js';
 import { PLATFORM_ALIASES, detectPlatformByUrlHint } from '../../shared/platformIdentity.js';
 import { normalizeModelProbeEndpointType } from '../../shared/modelProbeEndpointTypes.js';
-import { MAX_PROBE_USER_AGENT_LENGTH } from '../contracts/modelProbePayloads.js';
+import { MAX_PROBE_USER_AGENT_LENGTH, modelProbeKeyConfigSchema } from '../contracts/modelProbePayloads.js';
+import {
+  deleteModelProbeKeyConfigs, exportModelProbeKeyConfigs, isModelProbeKeyConfigSettingKey,
+  saveModelProbeKeyConfig, type ModelProbeKeySetting,
+} from './modelProbeKeyConfigService.js';
 import {
   deleteModelProbeHeaders,
   exportSiteModelProbeHeaders,
@@ -30,7 +34,7 @@ import {
 import { readSiteCustomHeaders } from './siteCustomHeaders.js';
 
 function isSiteModelProbeSettingKey(key: string): boolean {
-  return isModelProbeHeadersSettingKey(key) || isModelProbeStreamSettingKey(key);
+  return isModelProbeHeadersSettingKey(key) || isModelProbeStreamSettingKey(key) || isModelProbeKeyConfigSettingKey(key);
 }
 
 const BACKUP_VERSION = '2.1';
@@ -152,6 +156,7 @@ interface AccountsBackupSection {
   // Site-bound credentials travel with sites, never as preferences keyed by local IDs.
   // Older backups omit this field and restore with no probe headers.
   siteModelProbeHeaders?: SiteModelProbeHeaders[];
+  modelProbeKeyConfigs?: ModelProbeKeySetting[];
   accounts: BackupAccountRow[];
   accountTokens: AccountTokenRow[];
   tokenRoutes: TokenRouteRow[];
@@ -1447,6 +1452,7 @@ async function exportAccountsSection(): Promise<AccountsBackupSection> {
     sites: sites.map((site) => streamingSiteIds.has(site.id) ? { ...site, probeStream: true } : site),
     siteApiEndpoints,
     siteModelProbeHeaders: await exportSiteModelProbeHeaders(sites.map((site) => site.id)),
+    modelProbeKeyConfigs: await exportModelProbeKeyConfigs(sites.map((site) => site.id)),
     accounts: accounts.map(({ balanceUsed: _balanceUsed, lastCheckinAt: _lastCheckinAt, lastBalanceRefresh: _lastBalanceRefresh, ...row }) => row),
     accountTokens,
     tokenRoutes,
@@ -1575,6 +1581,7 @@ function coerceAccountsSection(input: unknown): AccountsBackupSection | null {
     sites,
     siteApiEndpoints,
     siteModelProbeHeaders,
+    modelProbeKeyConfigs: Array.isArray(input.modelProbeKeyConfigs) ? input.modelProbeKeyConfigs as ModelProbeKeySetting[] : [],
     accounts,
     accountTokens,
     tokenRoutes,
@@ -1826,6 +1833,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
     // Always clear local site-bound probe settings, including for older files.
     await deleteModelProbeHeaders(undefined, tx);
     await deleteModelProbeSiteStream(undefined, tx);
+    await deleteModelProbeKeyConfigs(tx);
     await tx.delete(schema.sites).run();
 
     for (const row of section.sites) {
@@ -1995,6 +2003,18 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
       if (!isRecord(row) || typeof row.siteId !== 'number' || !importedSiteIds.has(row.siteId)) continue;
       const headers = readSiteCustomHeaders(row.headers);
       if (headers) await saveModelProbeHeaders(row.siteId, headers, tx);
+    }
+    if (section.modelProbeKeyConfigs?.length) {
+      const accountSites = new Map(section.accounts.map((row) => [row.id, row.siteId]));
+      const tokenOwners = new Map(section.accountTokens.map((row) => [row.id, row.accountId]));
+      for (const row of section.modelProbeKeyConfigs) {
+        if (!isRecord(row)) continue;
+        const { siteId, accountId, tokenId, ...config } = row;
+        if (!importedSiteIds.has(siteId) || accountSites.get(accountId) !== siteId) continue;
+        if (tokenId !== 0 && tokenOwners.get(tokenId) !== accountId) continue;
+        const parsed = modelProbeKeyConfigSchema.safeParse(config);
+        if (parsed.success) await saveModelProbeKeyConfig({ siteId, accountId, tokenId, ...parsed.data }, tx);
+      }
     }
     const importedAccountIds = new Set(section.accounts.map((row) => row.id));
     for (const row of section.modelProbeResults || []) {

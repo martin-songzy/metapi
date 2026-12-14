@@ -95,6 +95,7 @@ export async function modelProbeRoutes(app: FastifyInstance) {
     if (!parsed.success) return sendBadRequest(reply, parsed.error);
 
     const site = await updateModelProbeSiteConfig(siteId, parsed.data);
+    if (site === 'stale_key') return reply.code(409).send({ success: false, message: '账号或 Key 已变化，请刷新后重试' });
     if (!site) {
       return reply.code(404).send({ success: false, message: 'site not found' });
     }

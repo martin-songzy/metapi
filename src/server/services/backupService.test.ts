@@ -522,6 +522,37 @@ describe('backupService', () => {
     expect(restored?.probeUserAgent).toBe('');
   });
 
+  it('restores only matching key profiles with accounts, clears them on legacy restore and deletion', async () => {
+    const profiles = await import('./modelProbeKeyConfigService.js');
+    const { deleteSite } = await import('./siteDeletionService.js');
+    await db.insert(schema.sites).values({ id: 1, name: 'source', url: 'https://source.example.com', platform: 'new-api' }).run();
+    await db.insert(schema.accounts).values({ id: 2, siteId: 1, username: 'user', accessToken: 'session' }).run();
+    await db.insert(schema.accountTokens).values({ id: 3, accountId: 2, name: 'extra', token: 'extra' }).run();
+    const value = { siteId: 1, accountId: 2, tokenId: 3, probeStream: true, probeEndpointType: 'responses' as const,
+      probeHeaders: { 'x-probe-key': 'extra' }, probeUserAgent: 'extra/1', modelProbeEnabled: false };
+    await profiles.saveModelProbeKeyConfig(value);
+    const backup = JSON.parse(JSON.stringify(await backupService.exportBackup('all')));
+    expect(backup.accounts.modelProbeKeyConfigs).toEqual([value]);
+    expect(JSON.stringify(backup.preferences)).not.toContain('model_probe_key_v1:');
+    backup.accounts.modelProbeKeyConfigs.push({ ...value, tokenId: 33 }, { ...value, accountId: 99 });
+    await profiles.saveModelProbeKeyConfig({ ...value, tokenId: 33 });
+    await profiles.saveModelProbeKeyConfig({ ...value, accountId: 12 });
+    await profiles.deleteModelProbeKeyConfigs(db, 2, 3);
+    const remaining = await profiles.exportModelProbeKeyConfigs([1]);
+    expect(remaining).toHaveLength(2);
+    expect(remaining).toEqual(expect.arrayContaining([{ ...value, tokenId: 33 }, { ...value, accountId: 12 }]));
+    await profiles.deleteModelProbeKeyConfigs(db, 2);
+    expect(await profiles.exportModelProbeKeyConfigs([1])).toEqual([{ ...value, accountId: 12 }]);
+    await backupService.importBackup(backup);
+    expect(await profiles.exportModelProbeKeyConfigs([1])).toEqual([value]);
+    delete backup.accounts.modelProbeKeyConfigs;
+    await backupService.importBackup(backup);
+    expect(await profiles.exportModelProbeKeyConfigs([1])).toEqual([]);
+    await profiles.saveModelProbeKeyConfig(value);
+    await deleteSite(1);
+    expect(await profiles.exportModelProbeKeyConfigs([1])).toEqual([]);
+  });
+
   it('roundtrips active model probe results', async () => {
     const now = new Date().toISOString();
     const site = await db.insert(schema.sites).values({

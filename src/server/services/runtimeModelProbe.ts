@@ -33,6 +33,7 @@ export type RuntimeModelProbeResult = {
 export type RuntimeModelProbeOptions = {
   prompt?: string;
   userAgent?: string;
+  probeHeaders?: Record<string, string>;
   forcedEndpoint?: UpstreamEndpoint;
   stream?: boolean;
   errorKeywords?: string[];
@@ -278,7 +279,7 @@ export async function probeRuntimeModel(input: {
       };
     }
 
-    const probeHeaders = await loadModelProbeHeaders(input.site.id);
+    const probeHeaders = input.probeHeaders ?? await loadModelProbeHeaders(input.site.id);
     const probeSessionId = randomUUID();
     const probeSite = Object.keys(probeHeaders).length > 0 ? {
       ...input.site,

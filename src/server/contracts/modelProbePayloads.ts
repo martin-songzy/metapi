@@ -94,10 +94,10 @@ export { MODEL_PROBE_ENDPOINT_TYPES, type ModelProbeEndpointType };
 export const probeEndpointTypeSchema = z.enum(MODEL_PROBE_ENDPOINT_TYPES);
 export const probeUserAgentSchema = z.string().trim().max(MAX_PROBE_USER_AGENT_LENGTH);
 
-const modelProbeSiteConfigPayloadSchema = z.object({
-  probeEndpointType: probeEndpointTypeSchema.optional(),
-  probeStream: z.boolean().optional(),
-  probeUserAgent: probeUserAgentSchema.optional(),
+export const modelProbeKeyConfigSchema = z.object({
+  probeEndpointType: probeEndpointTypeSchema,
+  probeStream: z.boolean(),
+  probeUserAgent: probeUserAgentSchema,
   probeHeaders: z.record(z.string(), z.string()).superRefine((headers, ctx) => {
     const seen = new Set<string>();
     for (const [name, value] of Object.entries(headers)) {
@@ -110,9 +110,16 @@ const modelProbeSiteConfigPayloadSchema = z.object({
     }
     const parsed = parseSiteCustomHeadersInput(headers);
     if (!parsed.valid) ctx.addIssue({ code: 'custom', message: '请求头名称或值无效' });
-  }).transform((headers) => parseSiteCustomHeadersInput(headers).headers ?? {}).optional(),
-  modelProbeEnabled: z.boolean().optional(),
+  }).transform((headers) => parseSiteCustomHeadersInput(headers).headers ?? {}),
+  modelProbeEnabled: z.boolean(),
 }).strict();
+export type ModelProbeKeyConfig = z.output<typeof modelProbeKeyConfigSchema>;
+
+const modelProbeKeyPayloadSchema = modelProbeKeyConfigSchema.extend({
+  accountId: z.number().int().positive(),
+  tokenId: z.number().int().nonnegative(),
+});
+const modelProbeSiteConfigPayloadSchema = modelProbeKeyConfigSchema.partial();
 
 const siteIdSchema = z.number().int().positive();
 
@@ -234,7 +241,7 @@ export type ModelProbeConfigPayload = z.output<typeof modelProbeConfigPayloadSch
 export type ModelProbePreviewPayload = z.output<typeof modelProbePreviewPayloadSchema>;
 export type ModelProbeResultsQuery = z.output<typeof modelProbeResultsQuerySchema>;
 export type ModelProbeRunPayload = z.output<typeof modelProbeRunPayloadSchema>;
-export type ModelProbeSiteConfigPayload = z.output<typeof modelProbeSiteConfigPayloadSchema>;
+export type ModelProbeSiteConfigPayload = z.output<typeof modelProbeSiteConfigPayloadSchema> | z.output<typeof modelProbeKeyPayloadSchema>;
 
 type ParseResult<T> = { success: true; data: T } | { success: false; error: string };
 
@@ -274,6 +281,9 @@ export function parseModelProbeConfigPayload(input: unknown): ParseResult<ModelP
 }
 
 export function parseModelProbeSiteConfigPayload(input: unknown): ParseResult<ModelProbeSiteConfigPayload> {
+  if (input && typeof input === 'object' && ('accountId' in input || 'tokenId' in input)) {
+    return parseWith(modelProbeKeyPayloadSchema, input, 'key probe config');
+  }
   return parseWith(modelProbeSiteConfigPayloadSchema, input, 'site probe config');
 }
 

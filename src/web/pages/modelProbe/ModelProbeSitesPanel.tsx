@@ -1,504 +1,167 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { api, type ModelProbeSite, type ModelProbeUserAgentPreset } from '../../api.js';
+import React, { useMemo, useState } from 'react';
+import { api, type ModelProbeKeyProfile, type ModelProbeSite, type ModelProbeUserAgentPreset } from '../../api.js';
 import { useToast } from '../../components/Toast.js';
+import { MobileCard } from '../../components/MobileCard.js';
 import ModernSelect from '../../components/ModernSelect.js';
-import ResponsiveFormGrid from '../../components/ResponsiveFormGrid.js';
 import ResponsiveFilterPanel from '../../components/ResponsiveFilterPanel.js';
-import { MobileCard, MobileField } from '../../components/MobileCard.js';
 import {
-  createModelProbeHeaderRow,
-  MODEL_PROBE_UA_SITE_CUSTOM,
-  modelProbeEndpointOptions,
-  normalizeModelProbeEndpointType,
-  siteConfigPayloadFromDraft,
-  siteDraftEquals,
-  siteDraftFromSite,
-  siteUserAgentOptions,
-  type ModelProbeSiteDraft,
+  createModelProbeHeaderRow, MODEL_PROBE_UA_SITE_CUSTOM, modelProbeEndpointOptions,
+  normalizeModelProbeEndpointType, siteConfigPayloadFromDraft, siteDraftEquals,
+  siteDraftFromSite, siteUserAgentOptions, type ModelProbeSiteDraft,
 } from './modelProbeTypes.js';
 
-type ModelProbeSitesPanelProps = {
+type Props = {
   sites: ModelProbeSite[];
   userAgents: ModelProbeUserAgentPreset[];
   isMobile: boolean;
   onSaved: (site: ModelProbeSite) => void;
 };
 
-const labelStyle: React.CSSProperties = {
-  fontSize: 12,
-  fontWeight: 600,
-  color: 'var(--color-text-secondary)',
-  marginBottom: 6,
+const inputStyle: React.CSSProperties = {
+  width: '100%', minWidth: 0, padding: '7px 9px', border: '1px solid var(--color-border)',
+  borderRadius: 'var(--radius-sm)', background: 'var(--color-bg)', color: 'var(--color-text-primary)', fontSize: 13,
 };
+const rowStyle: React.CSSProperties = { display: 'grid', alignItems: 'center', gap: 8, minWidth: 0 };
+const muted: React.CSSProperties = { fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6 };
+const endpointOptions = modelProbeEndpointOptions();
 
-const textInputStyle: React.CSSProperties = {
-  width: '100%',
-  padding: '8px 10px',
-  border: '1px solid var(--color-border)',
-  borderRadius: 'var(--radius-sm)',
-  background: 'var(--color-bg)',
-  color: 'var(--color-text-primary)',
-  fontSize: 13,
-  outline: 'none',
-};
-
-function buildDrafts(
-  sites: readonly ModelProbeSite[],
-  userAgents: readonly ModelProbeUserAgentPreset[],
-): Record<number, ModelProbeSiteDraft> {
-  const drafts: Record<number, ModelProbeSiteDraft> = {};
-  for (const site of sites) {
-    drafts[site.id] = siteDraftFromSite(site, userAgents);
-  }
-  return drafts;
-}
-
-/**
- * Whether a site's STORED settings differ from the defaults.
- *
- * Reads the site record, not the draft, so the marker tracks what is saved rather
- * than what is being typed — an unsaved edit is already signalled by the save
- * button becoming enabled.
- *
- * This exists because the desktop layout now shows one site at a time. Listing
- * every site was what the operator asked to remove, but it did make overrides
- * visible at a glance, and losing that entirely would leave no way to find the
- * sites you had customised without clicking through the whole dropdown.
- */
 export function siteHasProbeOverride(site: ModelProbeSite): boolean {
-  const endpointOverridden = normalizeModelProbeEndpointType(site.probeEndpointType) !== 'auto';
-  const userAgentOverridden = String(site.probeUserAgent ?? '').trim().length > 0;
-  const headersOverridden = Object.keys(site.probeHeaders ?? {}).length > 0;
-  return site.modelProbeEnabled === false || site.probeStream === true || endpointOverridden || userAgentOverridden || headersOverridden;
+  return (site.keys ?? [site]).some((key) => key.modelProbeEnabled === false || key.probeStream === true
+    || normalizeModelProbeEndpointType(key.probeEndpointType) !== 'auto'
+    || !!key.probeUserAgent?.trim() || Object.keys(key.probeHeaders ?? {}).length > 0);
 }
 
-export default function ModelProbeSitesPanel({
-  sites,
-  userAgents,
-  isMobile,
-  onSaved,
-}: ModelProbeSitesPanelProps) {
+export default function ModelProbeSitesPanel({ sites, userAgents, isMobile, onSaved }: Props) {
   const toast = useToast();
-  const [drafts, setDrafts] = useState<Record<number, ModelProbeSiteDraft>>(
-    () => buildDrafts(sites, userAgents),
-  );
-  const [savingSiteIds, setSavingSiteIds] = useState<Set<number>>(() => new Set());
   const [keyword, setKeyword] = useState('');
   const [filterOpen, setFilterOpen] = useState(false);
-  const [selectedSiteId, setSelectedSiteId] = useState<number | null>(null);
-
-  const draftSources = useRef({ sites, userAgents });
-
-  // A save replaces only that site's record. Keep drafts for the other sites;
-  // an explicit refresh replaces all records and re-seeds them from the server.
-  useEffect(() => {
-    const previous = draftSources.current;
-    draftSources.current = { sites, userAgents };
-    setDrafts((current) => {
-      const next = buildDrafts(sites, userAgents);
-      for (const site of sites) {
-        const previousSite = previous.sites.find((entry) => entry.id === site.id);
-        const draft = current[site.id];
-        if (previousSite === site && draft && (
-          previous.userAgents === userAgents
-          || !siteDraftEquals(draft, siteDraftFromSite(site, previous.userAgents))
-        )) {
-          next[site.id] = draft;
-        }
-      }
-      return next;
-    });
-  }, [sites, userAgents]);
-
-  const endpointOptions = useMemo(() => modelProbeEndpointOptions(), []);
+  const [selectedId, setSelectedId] = useState<number>();
+  // Keep only unsaved edits. A sibling's save replaces the site but must not reset them.
+  const [drafts, setDrafts] = useState<Record<string, ModelProbeSiteDraft>>({});
+  const [saving, setSaving] = useState<Record<number, string>>({});
   const userAgentOptions = useMemo(() => siteUserAgentOptions(userAgents), [userAgents]);
+  const filtered = sites.filter((site) => `${site.name} ${site.url} ${site.platform}`.toLowerCase().includes(keyword.trim().toLowerCase()));
+  const selected = filtered.find((site) => site.id === selectedId) ?? filtered[0];
+  const overrides = sites.filter(siteHasProbeOverride).length;
+  const filter = <input type="search" data-testid="model-probe-site-keyword" style={inputStyle} value={keyword}
+    onChange={(event) => setKeyword(event.target.value)} placeholder="按站点名 / 地址 / 平台搜索" />;
 
-  const filteredSites = useMemo(() => {
-    const needle = keyword.trim().toLowerCase();
-    if (!needle) return sites;
-    return sites.filter((site) => (
-      `${site.name} ${site.url} ${site.platform}`.toLowerCase().includes(needle)
-    ));
-  }, [keyword, sites]);
-
-  const updateDraft = (siteId: number, patch: Partial<ModelProbeSiteDraft>) => {
-    setDrafts((prev) => {
-      const current = prev[siteId];
-      if (!current) return prev;
-      return { ...prev, [siteId]: { ...current, ...patch } };
-    });
-  };
-
-  /**
-   * Keeps the desktop selection pointing at a site that is actually listed.
-   *
-   * Both directions matter: the initial render has no selection, and narrowing the
-   * keyword filter can drop the selected site out of the list — leaving it selected
-   * would render a config block for a site the operator can no longer see.
-   */
-  const selectableSiteIds = filteredSites.map((site) => site.id).join(',');
-  useEffect(() => {
-    const ids = selectableSiteIds ? selectableSiteIds.split(',').map(Number) : [];
-    if (ids.length === 0) {
-      setSelectedSiteId(null);
-      return;
-    }
-    setSelectedSiteId((current) => (
-      current !== null && ids.includes(current) ? current : (ids[0] as number)
-    ));
-  }, [selectableSiteIds]);
-
-  const overriddenSiteCount = useMemo(
-    () => sites.filter((site) => siteHasProbeOverride(site)).length,
-    [sites],
-  );
-
-  const siteSelectOptions = useMemo(() => filteredSites.map((site) => ({
-    value: String(site.id),
-    // The marker rides on the label because `ModernSelect` renders options as
-    // plain text; there is no per-option slot for a badge.
-    label: site.modelProbeEnabled === false
-      ? `${site.name} ● 不参与检测`
-      : siteHasProbeOverride(site) ? `${site.name} ● 已自定义` : site.name,
-  })), [filteredSites]);
-
-  const selectedSite = filteredSites.find((site) => site.id === selectedSiteId) ?? null;
-
-  const handleSave = async (site: ModelProbeSite) => {
-    const draft = drafts[site.id];
-    if (!draft || savingSiteIds.has(site.id)) return;
-
-    setSavingSiteIds((current) => new Set(current).add(site.id));
-    try {
-      const response = await api.saveModelProbeSiteConfig(
-        site.id,
-        siteConfigPayloadFromDraft(draft, userAgents, site.probeStream === true),
-      );
-      onSaved(response.site);
-      toast.success(`已保存 ${site.name} 的探测设置`);
-    } catch (error: any) {
-      toast.error(error?.message || `保存 ${site.name} 的探测设置失败`);
-    } finally {
-      setSavingSiteIds((current) => {
-        const next = new Set(current);
-        next.delete(site.id);
-        return next;
-      });
-    }
-  };
-
-  const filterFields = (
-    <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-      <input
-        type="text"
-        data-testid="model-probe-site-keyword"
-        value={keyword}
-        onChange={(event) => setKeyword(event.target.value)}
-        placeholder="按站点名 / 地址 / 平台搜索"
-        style={{ ...textInputStyle, flex: '1 1 220px', minWidth: 180 }}
-      />
-      <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
-        {filteredSites.length} / {sites.length} 个站点
-      </span>
-    </div>
-  );
-
-  /**
-   * A non-active site is silently skipped by the run service, so leaving its
-   * status off this table lets an operator carefully tune probe settings for a
-   * site that will never be probed. The settings are still editable — a site can
-   * be re-enabled from 站点管理 — but the row has to say the sweep will pass it by.
-   */
-  const renderStatusBadge = (site: ModelProbeSite) => {
-    const status = site.status || 'active';
-    if (status === 'active') return null;
-    return (
-      <span
-        className="badge badge-warning"
-        data-testid={`model-probe-site-inactive-${site.id}`}
-        title="站点已停用，批量探测会跳过它，不消耗配额"
-      >
-        已停用 · 探测会跳过
+  function renderKey(site: ModelProbeSite, key?: ModelProbeKeyProfile) {
+    const id = key ? `${site.id}-${key.accountId}-${key.tokenId}` : String(site.id);
+    const name = key ? (key.isPrimary ? '主 Key' : key.tokenName || `Key #${key.tokenId}`) : site.name;
+    const saved = siteDraftFromSite(key ?? site, userAgents);
+    const draft = drafts[id] ?? saved;
+    const locked = !!saving[site.id];
+    const update = (patch: Partial<ModelProbeSiteDraft>) => setDrafts((prev) => ({
+      ...prev, [id]: { ...(prev[id] ?? saved), ...patch },
+    }));
+    const save = async () => {
+      if (locked) return;
+      setSaving((prev) => ({ ...prev, [site.id]: id }));
+      try {
+        const payload = siteConfigPayloadFromDraft(draft, userAgents, site.probeStream === true);
+        if (key) Object.assign(payload, { accountId: key.accountId, tokenId: key.tokenId, probeStream: draft.probeStream });
+        const response = await api.saveModelProbeSiteConfig(site.id, payload);
+        onSaved(response.site);
+        setDrafts(({ [id]: _saved, ...rest }) => rest);
+        toast.success(`已保存 ${name} 的探测设置`);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : '保存失败');
+      } finally {
+        setSaving(({ [site.id]: _done, ...rest }) => rest);
+      }
+    };
+    const custom = draft.userAgentChoice === MODEL_PROBE_UA_SITE_CUSTOM;
+    const title = (
+      <span style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+        <strong style={{ overflowWrap: 'anywhere' }}>{name}</strong>
+        {key && <span style={muted}>账号 #{key.accountId}{key.tokenId ? ` · Key #${key.tokenId}` : ''}</span>}
+        {key?.skipReason && <span className="badge badge-warning">{key.skipReason === 'disabled' ? '令牌已停用' : '凭据不可用'}</span>}
       </span>
     );
-  };
-
-  const renderParticipationControl = (site: ModelProbeSite, draft: ModelProbeSiteDraft) => (
-    <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-      <input
-        type="checkbox"
-        data-testid={`model-probe-site-participation-${site.id}`}
-        checked={draft.modelProbeEnabled}
-        disabled={savingSiteIds.has(site.id)}
-        onChange={(event) => updateDraft(site.id, { modelProbeEnabled: event.target.checked })}
-      />
-      参与模型可用性检测
-    </label>
-  );
-
-  const renderEndpointSelect = (site: ModelProbeSite, draft: ModelProbeSiteDraft) => (
-    <ModernSelect
-      data-testid={`model-probe-site-endpoint-${site.id}`}
-      size="sm"
-      value={draft.probeEndpointType}
-      disabled={savingSiteIds.has(site.id)}
-      onChange={(value) => updateDraft(site.id, {
-        probeEndpointType: normalizeModelProbeEndpointType(value),
-      })}
-      options={endpointOptions}
-    />
-  );
-
-  const renderStreamSelect = (site: ModelProbeSite, draft: ModelProbeSiteDraft) => (
-    <ModernSelect
-      data-testid={`model-probe-site-stream-${site.id}`}
-      size="sm"
-      value={draft.probeStream ? 'stream' : 'non-stream'}
-      disabled={savingSiteIds.has(site.id)}
-      onChange={(value) => updateDraft(site.id, { probeStream: value === 'stream' })}
-      options={[
-        { value: 'non-stream', label: '非流式（默认）' },
-        { value: 'stream', label: '流式' },
-      ]}
-    />
-  );
-
-  const renderUserAgentControl = (site: ModelProbeSite, draft: ModelProbeSiteDraft) => (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      <ModernSelect
-        data-testid={`model-probe-site-user-agent-${site.id}`}
-        size="sm"
-        value={draft.userAgentChoice}
-        disabled={savingSiteIds.has(site.id)}
-        onChange={(value) => updateDraft(site.id, { userAgentChoice: value })}
-        options={userAgentOptions}
-      />
-      {draft.userAgentChoice === MODEL_PROBE_UA_SITE_CUSTOM && (
-        <>
-          <input
-            type="text"
-            data-testid={`model-probe-site-user-agent-custom-${site.id}`}
-            value={draft.customUserAgent}
-            disabled={savingSiteIds.has(site.id)}
-            onChange={(event) => updateDraft(site.id, { customUserAgent: event.target.value })}
-            // A blank override is stored as `''`, and the server reads `''` as
-            // "inherit the global default preset" — never as "omit the header".
-            placeholder="留空表示继承全局默认 UA"
-            style={textInputStyle}
-          />
-          {draft.customUserAgent.trim().length === 0 && (
-            <div
-              data-testid={`model-probe-site-user-agent-blank-${site.id}`}
-              style={{ fontSize: 11, color: 'var(--color-text-muted)', lineHeight: 1.6 }}
-            >
-              留空保存后等于「继承全局」，选择框也会显示回继承全局，这是正常的，不是设置被丢弃。
-            </div>
-          )}
-        </>
-      )}
-    </div>
-  );
-
-  const renderHeadersControl = (site: ModelProbeSite, draft: ModelProbeSiteDraft) => (
-    <div data-testid={`model-probe-site-headers-${site.id}`}>
-      <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6, marginBottom: 8 }}>
-        仅用于模型测试请求；请求自带的鉴权等同名头优先，User-Agent 沿用探测专用设置。删除全部行后保存即可清空。
-      </div>
-      {draft.probeHeaderRows.map((row, index) => (
-        <div key={row.id} style={{ marginBottom: 10 }}>
-          <ResponsiveFormGrid>
-            <label style={labelStyle}>请求头
-              <input
-                aria-label={`请求头 ${index + 1} · ${site.name}`}
-                style={textInputStyle}
-                value={row.name}
-                disabled={savingSiteIds.has(site.id)}
-                placeholder="例如 x-client-name"
-                onChange={(event) => updateDraft(site.id, {
-                  probeHeaderRows: draft.probeHeaderRows.map((entry) => (
-                    entry.id === row.id ? { ...entry, name: event.target.value } : entry
-                  )),
-                })}
-              />
-            </label>
-            <label style={labelStyle}>值
-              <input
-                aria-label={`值 ${index + 1} · ${site.name}`}
-                style={textInputStyle}
-                value={row.value}
-                disabled={savingSiteIds.has(site.id)}
-                autoComplete="off"
-                placeholder="请求头的值"
-                onChange={(event) => updateDraft(site.id, {
-                  probeHeaderRows: draft.probeHeaderRows.map((entry) => (
-                    entry.id === row.id ? { ...entry, value: event.target.value } : entry
-                  )),
-                })}
-              />
-            </label>
-          </ResponsiveFormGrid>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            aria-label={`删除请求头 ${index + 1} · ${site.name}`}
-            disabled={savingSiteIds.has(site.id)}
-            onClick={() => updateDraft(site.id, {
-              probeHeaderRows: draft.probeHeaderRows.filter((entry) => entry.id !== row.id),
-            })}
-          >删除</button>
-        </div>
-      ))}
-      <button
-        type="button"
-        className="btn btn-ghost btn-sm"
-        disabled={savingSiteIds.has(site.id)}
-        onClick={() => updateDraft(site.id, {
-          probeHeaderRows: [...draft.probeHeaderRows, createModelProbeHeaderRow()],
-        })}
-      >添加请求头</button>
-    </div>
-  );
-
-  const renderSaveButton = (site: ModelProbeSite, draft: ModelProbeSiteDraft) => {
-    const pristine = siteDraftEquals(draft, siteDraftFromSite(site, userAgents));
-    return (
-      <button
-        type="button"
-        data-testid={`model-probe-site-save-${site.id}`}
-        className="btn btn-ghost"
-        style={{ border: '1px solid var(--color-border)', whiteSpace: 'nowrap' }}
-        onClick={() => { void handleSave(site); }}
-        disabled={savingSiteIds.has(site.id) || pristine}
-      >
-        {savingSiteIds.has(site.id) ? <><span className="spinner spinner-sm" /> 保存中...</> : '保存'}
+    const saveButton = (
+      <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }}
+        data-testid={`model-probe-site-save-${id}`} disabled={locked || siteDraftEquals(saved, draft)} onClick={() => void save()}>
+        {saving[site.id] === id ? '保存中…' : '保存'}
       </button>
     );
-  };
-
-  return (
-    <div className="card" data-testid="model-probe-sites-panel" style={{ padding: 18 }}>
-      <div style={{ marginBottom: 12 }}>
-        <div style={{ fontSize: 15, fontWeight: 600 }}>站点探测设置</div>
-        <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 6, lineHeight: 1.6 }}>
-          每个站点可单独决定是否参与模型可用性检测，并指定探测使用的接口类型、User-Agent 与请求头。关闭参与开关后，该站点会从网页和 Telegram 的探测中排除，发起探测时显示为灰色且不可选。接口类型选「自动」时按站点平台能力推导；User-Agent 选「继承全局」时使用上方的默认预设。
-          <br />
-          站点这一列只有「继承全局」和「发送某个具体 UA」两种状态：留空即继承，无法只让单个站点不发送 UA。
-          确实需要完全不发送时，请把上方的「默认 User-Agent」设为「自定义 / 不发送」，并让这些站点保持继承全局。
+    const fields = (
+      <section data-testid={`model-probe-key-${id}`} style={rowStyle}>
+        <div style={{ ...rowStyle, gridTemplateColumns: 'auto minmax(0, 1fr) minmax(0, 1fr)' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 13 }}>
+            <input type="checkbox" data-testid={`model-probe-site-participation-${id}`} checked={draft.modelProbeEnabled}
+              disabled={locked} onChange={(event) => update({ modelProbeEnabled: event.target.checked })} />参与检测
+          </label>
+          <div title="接口类型"><ModernSelect data-testid={`model-probe-site-endpoint-${id}`} size="sm" disabled={locked}
+            options={endpointOptions} value={draft.probeEndpointType} onChange={(value) => update({ probeEndpointType: normalizeModelProbeEndpointType(value) })} /></div>
+          <div title="探测响应方式"><ModernSelect data-testid={`model-probe-site-stream-${id}`} size="sm" disabled={locked}
+            value={draft.probeStream ? 'stream' : 'non-stream'} onChange={(value) => update({ probeStream: value === 'stream' })}
+            options={[{ value: 'non-stream', label: '非流式' }, { value: 'stream', label: '流式' }]} /></div>
         </div>
-      </div>
-
-      <ResponsiveFilterPanel
-        isMobile={isMobile}
-        mobileOpen={filterOpen}
-        onMobileOpen={() => setFilterOpen(true)}
-        onMobileClose={() => setFilterOpen(false)}
-        mobileTitle="筛选站点"
-        mobileContent={filterFields}
-        desktopContent={<div style={{ marginBottom: 12 }}>{filterFields}</div>}
-      />
-
-      {filteredSites.length === 0 ? (
-        <div style={{ padding: 24, textAlign: 'center' }}>
-          <div className="empty-state-title">没有匹配的站点</div>
-          <div className="empty-state-desc">调整搜索条件，或先到站点管理里添加站点。</div>
+        <div style={{ ...rowStyle, gridTemplateColumns: custom ? 'auto minmax(0, 1fr) minmax(0, 2fr)' : 'auto minmax(0, 1fr)' }}>
+          <span style={muted}>{isMobile ? 'UA' : 'User-Agent'}</span>
+          <ModernSelect data-testid={`model-probe-site-user-agent-${id}`} size="sm" disabled={locked} options={userAgentOptions}
+            value={draft.userAgentChoice} onChange={(value) => update({ userAgentChoice: value })} />
+          {custom && <input type="text" data-testid={`model-probe-site-user-agent-custom-${id}`} style={inputStyle} disabled={locked}
+            value={draft.customUserAgent} placeholder="留空表示继承全局默认 UA" onChange={(event) => update({ customUserAgent: event.target.value })} />}
         </div>
-      ) : isMobile ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {filteredSites.map((site) => {
-            const draft = drafts[site.id];
-            if (!draft) return null;
+        {custom && !draft.customUserAgent.trim() && <div style={muted} data-testid={`model-probe-site-user-agent-blank-${id}`}>留空保存后将继承全局 User-Agent。</div>}
+        <div data-testid={`model-probe-site-headers-${id}`} style={rowStyle}>
+          {draft.probeHeaderRows.map((row, index) => {
+            const editRow = (patch: Partial<typeof row>) => update({
+              probeHeaderRows: draft.probeHeaderRows.map((entry) => entry.id === row.id ? { ...entry, ...patch } : entry),
+            });
             return (
-              <MobileCard
-                key={site.id}
-                title={site.name}
-                subtitle={site.url}
-                headerActions={renderStatusBadge(site)}
-                footerActions={renderSaveButton(site, draft)}
-              >
-                <MobileField label="平台" value={<span className="badge badge-muted">{site.platform}</span>} />
-                <MobileField label="检测范围" stacked value={renderParticipationControl(site, draft)} />
-                <MobileField label="接口类型" stacked value={renderEndpointSelect(site, draft)} />
-                <MobileField label="探测响应方式" stacked value={renderStreamSelect(site, draft)} />
-                <MobileField label="User-Agent" stacked value={renderUserAgentControl(site, draft)} />
-                <MobileField label="请求头" stacked value={renderHeadersControl(site, draft)} />
-              </MobileCard>
-            );
-          })}
-        </div>
-      ) : (
-        <div data-testid="model-probe-site-selector-layout">
-          <div style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap', marginBottom: 14 }}>
-            <div style={{ flex: '1 1 280px', minWidth: 220 }}>
-              <div style={labelStyle}>选择站点</div>
-              <ModernSelect
-                data-testid="model-probe-site-selector"
-                size="sm"
-                value={selectedSiteId === null ? '' : String(selectedSiteId)}
-                onChange={(value) => setSelectedSiteId(Number(value))}
-                options={siteSelectOptions}
-              />
-            </div>
-            <div
-              data-testid="model-probe-site-override-count"
-              style={{ fontSize: 12, color: 'var(--color-text-muted)', paddingBottom: 8 }}
-            >
-              {overriddenSiteCount > 0
-                ? `${overriddenSiteCount} 个站点已自定义（下拉中标 ●）`
-                : '所有站点都使用默认设置'}
-            </div>
-          </div>
-
-          {selectedSite && drafts[selectedSite.id] ? (() => {
-            const site = selectedSite;
-            const draft = drafts[site.id] as ModelProbeSiteDraft;
-            return (
-              <div
-                data-testid={`model-probe-site-config-${site.id}`}
-                style={{
-                  border: '1px solid var(--color-border)',
-                  borderRadius: 'var(--radius-sm)',
-                  padding: 14,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 14,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <span style={{ fontWeight: 600 }}>{site.name}</span>
-                  <span className="badge badge-muted">{site.platform}</span>
-                  {renderStatusBadge(site)}
-                  <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>{site.url}</span>
-                </div>
-
-                <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
-                  <div style={{ flex: '1 1 200px', minWidth: 180 }}>
-                    <div style={labelStyle}>检测范围</div>
-                    {renderParticipationControl(site, draft)}
-                  </div>
-                  <div style={{ flex: '1 1 200px', minWidth: 180 }}>
-                    <div style={labelStyle}>接口类型</div>
-                    {renderEndpointSelect(site, draft)}
-                  </div>
-                  <div style={{ flex: '1 1 200px', minWidth: 180 }}>
-                    <div style={labelStyle}>探测响应方式</div>
-                    {renderStreamSelect(site, draft)}
-                  </div>
-                  <div style={{ flex: '1 1 260px', minWidth: 220 }}>
-                    <div style={labelStyle}>User-Agent</div>
-                    {renderUserAgentControl(site, draft)}
-                  </div>
-                </div>
-
-                <div>
-                  <div style={labelStyle}>请求头</div>
-                  {renderHeadersControl(site, draft)}
-                </div>
-                <div>{renderSaveButton(site, draft)}</div>
+              <div key={row.id} style={{ ...rowStyle, gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 3fr) auto' }}>
+                <input aria-label={`请求头 ${index + 1} · ${name}`} style={inputStyle} value={row.name} placeholder="请求头名称" disabled={locked}
+                  onChange={(event) => editRow({ name: event.target.value })} />
+                <input aria-label={`值 ${index + 1} · ${name}`} style={inputStyle} value={row.value} autoComplete="off" placeholder="请求头的值" disabled={locked}
+                  onChange={(event) => editRow({ value: event.target.value })} />
+                <button type="button" className="btn btn-ghost btn-sm" aria-label={`删除请求头 ${index + 1} · ${name}`} disabled={locked}
+                  onClick={() => update({ probeHeaderRows: draft.probeHeaderRows.filter((entry) => entry.id !== row.id) })}>删除</button>
               </div>
             );
-          })() : null}
+          })}
+          <button type="button" className="btn btn-ghost btn-sm" style={{ justifySelf: 'start' }} disabled={locked}
+            onClick={() => update({ probeHeaderRows: [...draft.probeHeaderRows, createModelProbeHeaderRow()] })}>添加请求头</button>
         </div>
-      )}
+      </section>
+    );
+    if (isMobile) return <MobileCard key={id} compact title={title} headerActions={saveButton}>{fields}</MobileCard>;
+    return (
+      <div key={id} style={{ ...rowStyle, padding: '12px 0', borderTop: '1px solid var(--color-border)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>{title}{saveButton}</div>
+        {fields}
+      </div>
+    );
+  }
+
+  return (
+    <div className="card" data-testid="model-probe-sites-panel" style={{ padding: isMobile ? 12 : 18 }}>
+      <strong>站点探测设置</strong>
+      <p style={muted}>选择站点后，可分别设置优先账号下每把 Key 的接口类型、探测响应方式和请求头。网页和 Telegram 共用这些设置。关闭检测后会跳过该 Key 的目录和模型请求。<br />
+        UA 留空即继承全局。如需不发送 UA，请将全局默认值设为「自定义 / 不发送」。额外请求头仅用于模型测试，请求自带的鉴权头优先。</p>
+      <ResponsiveFilterPanel isMobile={isMobile} mobileOpen={filterOpen} onMobileOpen={() => setFilterOpen(true)}
+        onMobileClose={() => setFilterOpen(false)} mobileTitle="筛选站点" mobileContent={filter} desktopContent={filter} />
+      <div data-testid="model-probe-site-selector-layout" style={{ ...rowStyle, marginTop: 10 }}>
+        {selected ? <>
+          <ModernSelect data-testid="model-probe-site-selector" size="sm" value={String(selected.id)} onChange={(value) => setSelectedId(Number(value))}
+            options={filtered.map((site) => ({ value: String(site.id), label: site.name + (site.modelProbeEnabled === false
+              ? ' ● 不参与检测' : siteHasProbeOverride(site) ? ' ● 已自定义' : '') }))} />
+          <div style={muted} data-testid="model-probe-site-override-count">
+            {overrides ? `${overrides} 个站点已自定义（下拉中标 ●）` : '所有站点都使用默认设置'}
+          </div>
+          <div data-testid={`model-probe-site-config-${selected.id}`}>
+            <div style={{ ...muted, overflowWrap: 'anywhere', marginBottom: 6 }}>
+              {selected.platform} · {selected.url}
+              {selected.status && selected.status !== 'active' && <span className="badge badge-warning" data-testid={`model-probe-site-inactive-${selected.id}`}>站点已停用，探测时跳过</span>}
+            </div>
+            {selected.keys === undefined ? renderKey(selected) : selected.keys.length
+              ? selected.keys.map((key) => renderKey(selected, key))
+              : <p style={muted}>没有可用账号，请先在连接管理中检查账号状态和 Key。</p>}
+          </div>
+        </> : <div className="empty-state-title">没有匹配的站点</div>}
+      </div>
     </div>
   );
 }

@@ -851,7 +851,21 @@ export type ModelProbeConfigResponse = {
 
 export type ModelProbeConfigPayload = Partial<ModelProbeConfig>;
 
+export type ModelProbeKeyProfile = {
+  accountId: number;
+  tokenId: number;
+  tokenName: string;
+  isPrimary: boolean;
+  skipReason: 'disabled' | 'credential_unavailable' | null;
+  probeEndpointType: ModelProbeEndpointTypeOption;
+  probeStream: boolean;
+  probeUserAgent: string;
+  probeHeaders: Record<string, string>;
+  modelProbeEnabled: boolean;
+};
+
 export type ModelProbeSite = {
+  keys?: ModelProbeKeyProfile[];
   id: number;
   name: string;
   url: string;
@@ -870,6 +884,8 @@ export type ModelProbeSitesResponse = {
 };
 
 export type ModelProbeSiteConfigPayload = {
+  accountId?: number;
+  tokenId?: number;
   probeEndpointType?: ModelProbeEndpointTypeOption;
   probeStream?: boolean;
   probeUserAgent?: string;
