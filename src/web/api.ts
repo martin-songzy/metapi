@@ -866,6 +866,8 @@ export type ModelProbeKeyProfile = {
 
 export type ModelProbeSite = {
   keys?: ModelProbeKeyProfile[];
+  probeModels?: string[];
+  disabledProbeModels?: string[];
   id: number;
   name: string;
   url: string;
@@ -923,6 +925,7 @@ export type ModelProbePreviewSite = {
   probableKeyCount: number;
   discoveredCount: number;
   models: string[];
+  disabledModels?: string[];
   /** Probe requests this site contributes: the (key × model) product, not `models.length`. */
   targetCount: number;
   keys: ModelProbePreviewKey[];
@@ -1695,6 +1698,10 @@ export const api = {
       `/api/model-probe/sites/${encodeURIComponent(String(siteId))}`,
       { method: "PUT", body: JSON.stringify(data) },
     ),
+  setModelProbeModelDisabled: (siteId: number, modelName: string, disabled: boolean) =>
+    request<{ success: boolean; disabledProbeModels: string[] }>(`/api/model-probe/sites/${encodeURIComponent(String(siteId))}/models`, {
+      method: "PUT", body: JSON.stringify({ modelName, disabled }),
+    }),
   previewModelProbe: (payload: { siteIds?: number[] } = {}) =>
     request<ModelProbePreviewResponse>("/api/model-probe/preview", {
       method: "POST",

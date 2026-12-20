@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { eq } from 'drizzle-orm';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
@@ -295,6 +296,28 @@ describe('model probe API routes', () => {
   });
 
   describe('site probe profiles', () => {
+    it('toggles exact site-model test exclusions from the local catalogue only', async () => {
+      const account = await db.select({ id: schema.accounts.id }).from(schema.accounts).where(eq(schema.accounts.siteId, siteId)).get();
+      await db.insert(schema.modelAvailability).values({ accountId: account!.id, modelName: 'gpt-local', available: true }).run();
+      const listed = await app.inject({ method: 'GET', url: '/api/model-probe/sites' });
+      expect(listed.statusCode).toBe(200);
+      expect(listed.json().sites[0]).toMatchObject({ probeModels: ['gpt-local'], disabledProbeModels: [] });
+
+      const disabled = await app.inject({ method: 'PUT', url: `/api/model-probe/sites/${siteId}/models`,
+        payload: { modelName: 'gpt-local', disabled: true } });
+      expect(disabled.statusCode).toBe(200);
+      expect(disabled.json().disabledProbeModels).toEqual(['gpt-local']);
+      expect((await app.inject({ method: 'GET', url: '/api/model-probe/sites' })).json().sites[0].disabledProbeModels)
+        .toEqual(['gpt-local']);
+      const enabled = await app.inject({ method: 'PUT', url: `/api/model-probe/sites/${siteId}/models`,
+        payload: { modelName: 'gpt-local', disabled: false } });
+      expect(enabled.json().disabledProbeModels).toEqual([]);
+      expect((await app.inject({ method: 'PUT', url: `/api/model-probe/sites/${siteId}/models`,
+        payload: { modelName: 'gpt-local', disabled: 'yes' } })).statusCode).toBe(400);
+      expect((await app.inject({ method: 'PUT', url: '/api/model-probe/sites/999999/models',
+        payload: { modelName: 'gpt-local', disabled: true } })).statusCode).toBe(404);
+    });
+
     it('persists, reloads and clears probe headers without changing production headers or another site', async () => {
       const other = await db.insert(schema.sites).values({
         name: 'other', url: 'https://other.example.com', platform: 'new-api',

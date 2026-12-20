@@ -2,6 +2,7 @@ import { FastifyInstance, FastifyReply } from 'fastify';
 
 import {
   parseModelProbeConfigPayload,
+  parseModelProbeModelTogglePayload,
   parseModelProbePreviewPayload,
   parseModelProbeResultsQuery,
   parseModelProbeRunPayload,
@@ -20,6 +21,7 @@ import {
   toModelProbePreviewResponse,
   toModelProbeResultResponses,
   updateModelProbeSiteConfig,
+  updateModelProbeModelDisabled,
 } from '../../services/modelProbeApiService.js';
 import {
   buildModelProbeRunLimitMessage,
@@ -100,6 +102,16 @@ export async function modelProbeRoutes(app: FastifyInstance) {
       return reply.code(404).send({ success: false, message: 'site not found' });
     }
     return { success: true, site };
+  });
+
+  app.put<{ Params: { id: string }; Body: unknown }>('/api/model-probe/sites/:id/models', async (request, reply) => {
+    const siteId = parseSiteIdParam(request.params.id);
+    if (siteId === null) return sendBadRequest(reply, 'Invalid site id.');
+    const parsed = parseModelProbeModelTogglePayload(request.body);
+    if (!parsed.success) return sendBadRequest(reply, parsed.error);
+    const disabledProbeModels = await updateModelProbeModelDisabled(siteId, parsed.data.modelName, parsed.data.disabled);
+    if (!disabledProbeModels) return reply.code(404).send({ success: false, message: 'site not found' });
+    return { success: true, disabledProbeModels };
   });
 
   app.post<{ Body: unknown }>('/api/model-probe/preview', async (request, reply) => {

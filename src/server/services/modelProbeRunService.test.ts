@@ -1309,6 +1309,31 @@ describe('modelProbeRunService', () => {
       expect(rebuildTokenRoutesFromAvailabilityMock).not.toHaveBeenCalled();
     });
 
+    it('filters a manually disabled model only from its own site preview and paid requests', async () => {
+      const first = await seedSite({ name: 'model-off-site' });
+      const second = await seedSite({ name: 'model-live-site' });
+      await setInterest(['^gpt-']);
+      primeDiscovery([
+        { site: first.site, account: first.account, models: ['gpt-keep', 'gpt-off'] },
+        { site: second.site, account: second.account, models: ['gpt-off'] },
+      ]);
+      const settings = await import('./modelProbeDisabledModelsService.js');
+      await settings.saveDisabledProbeModel(first.site.id, 'gpt-off', true);
+      const preview = await service.previewActiveModelProbe();
+      const previewSite = preview.sites.find((site) => site.siteId === first.site.id)!;
+      expect(previewSite.models).toEqual(['gpt-keep']);
+      expect(previewSite.disabledModels).toEqual(['gpt-off']);
+      expect(preview.totalModels).toBe(2);
+      probeRuntimeModelMock.mockResolvedValue(probeResult());
+
+      const { finished } = await runProbe({ authorizedTargetCount: 2 });
+      expect(probeRuntimeModelMock.mock.calls.map(([input]) => input.modelName).sort()).toEqual(['gpt-keep', 'gpt-off']);
+      const rows = await db.select().from(schema.modelProbeResults).all();
+      expect(rows.some((row) => row.siteId === first.site.id && row.modelName === 'gpt-off')).toBe(false);
+      expect(rows.some((row) => row.siteId === second.site.id && row.modelName === 'gpt-off')).toBe(true);
+      expect(finished?.result).toMatchObject({ probed: 2 });
+    });
+
     it('skips disabled sites in a batch run', async () => {
       const enabled = await seedSite({ name: 'live-site' });
       const disabled = await seedSite({ name: 'off-site', status: 'disabled' });

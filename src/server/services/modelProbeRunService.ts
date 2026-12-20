@@ -29,6 +29,7 @@ import {
   type ProbeKeySkipReason,
 } from './modelProbeDiscoveryService.js';
 import { loadModelProbeKeyConfigs, type ModelProbeKeyConfigs, type ModelProbeKeyConfig } from './modelProbeKeyConfigService.js';
+import { listDisabledProbeModels } from './modelProbeDisabledModelsService.js';
 import { refreshBalance } from './balanceService.js';
 import { chooseModelProbePrompt } from './modelProbePrompts.js';
 import { maskCredentialInText } from './modelProbeSecrets.js';
@@ -255,6 +256,7 @@ export type ModelProbePreviewSite = {
   probableKeyCount: number;
   discoveredCount: number;
   models: string[];
+  disabledModels?: string[];
   /**
    * Probe targets contributed by this site, i.e. `Σ keys (models this key reaches)`.
    *
@@ -594,6 +596,7 @@ function truncate(value: string, max: number): string {
  */
 async function resolveTargetSites(scope: ModelProbeScope): Promise<{
   keyConfigs: ModelProbeKeyConfigs;
+  disabledModels: Map<number, Set<string>>;
   sites: SiteRow[];
   skipped: ModelProbeSkippedSite[];
 }> {
@@ -614,6 +617,7 @@ async function resolveTargetSites(scope: ModelProbeScope): Promise<{
   const selected = rows.filter((row) => connectedSiteIds.has(row.id)
     && (!requested || requested.has(row.id)));
   const keyConfigs = await loadModelProbeKeyConfigs(selected);
+  const disabledModels = await listDisabledProbeModels(selected.map((row) => row.id));
   const rowsById = new Map(rows.map((row) => [row.id, row]));
 
   const sites: SiteRow[] = [];
@@ -656,7 +660,7 @@ async function resolveTargetSites(scope: ModelProbeScope): Promise<{
     }
   }
 
-  return { sites, skipped, keyConfigs };
+  return { sites, skipped, keyConfigs, disabledModels };
 }
 
 /** Runs `worker` over `items` with at most `limit` in flight at any moment. */
@@ -682,6 +686,7 @@ async function mapWithConcurrency<T>(
 
 async function discoverAcrossSites(input: {
   keyConfigs: ModelProbeKeyConfigs;
+  disabledModels: Map<number, Set<string>>;
   sites: SiteRow[];
   probeConfig: ModelProbeConfig;
   interestPatterns: RegExp[];
@@ -705,6 +710,8 @@ async function discoverAcrossSites(input: {
         // The primary key is first by construction (`selectProbeKeys` builds it
         // that way), and the site-scoped fields below are ITS values — see the
         // `DiscoveryOutcome` doc comment for why they are not aggregates.
+        const disabled = input.disabledModels.get(site.id);
+        const isEnabledModel = (modelName: string) => matchesInterest(modelName, input.interestPatterns) && !disabled?.has(modelName);
         const [primary] = discovery.keys;
         const keys: DiscoveryKeyOutcome[] = discovery.keys.map((key, index) => ({
           tokenId: key.tokenId,
@@ -714,7 +721,7 @@ async function discoverAcrossSites(input: {
           credential: key.credential,
           skipReason: key.skipReason,
           discovered: key.models,
-          models: key.models.filter((modelName) => matchesInterest(modelName, input.interestPatterns)),
+          models: key.models.filter(isEnabledModel),
           source: key.source,
           liveFailure: key.liveFailure,
           notes: key.notes,
@@ -727,7 +734,7 @@ async function discoverAcrossSites(input: {
           credential: primary?.credential || '',
           source: primary?.source ?? 'live',
           discovered: discovery.models,
-          models: discovery.models.filter((modelName) => matchesInterest(modelName, input.interestPatterns)),
+          models: discovery.models.filter(isEnabledModel),
           liveFailure: primary?.liveFailure ?? null,
           notes: primary?.notes ?? [],
           keys,
@@ -805,36 +812,43 @@ export async function previewActiveModelProbe(input?: { siteIds?: number[] }): P
   const { patterns, invalid } = compileInterestPatterns(resolveEnabledInterestPatterns(probeConfig));
 
   // Throws on an explicitly empty or unusable scope, before any discovery call.
-  const { sites, skipped: skippedSites, keyConfigs } = await resolveTargetSites(resolveModelProbeScope(input?.siteIds));
+  const { sites, skipped: skippedSites, keyConfigs, disabledModels } = await resolveTargetSites(resolveModelProbeScope(input?.siteIds));
   const { outcomes, skipped: discoverySkips } = await discoverAcrossSites({
     keyConfigs,
+    disabledModels,
     sites,
     probeConfig,
     interestPatterns: patterns,
   });
 
-  const previewSites: ModelProbePreviewSite[] = outcomes.map((outcome) => ({
-    siteId: outcome.site.id,
-    siteName: outcome.site.name,
-    source: outcome.source,
-    credentialVerified: outcome.keys[0]?.source === 'live' && outcome.keys[0].discovered.length > 0,
-    liveKeyCount: countSiteLiveKeys(outcome),
-    probableKeyCount: outcome.keys.filter(isProbableDiscoveryKey).length,
-    discoveredCount: outcome.discovered.length,
-    models: outcome.models,
-    targetCount: countSiteProbeTargets(outcome),
-    keys: outcome.keys.map((key) => ({
-      tokenId: key.tokenId,
-      tokenName: key.tokenName,
-      isPrimary: key.isPrimary,
-      skipReason: key.skipReason,
-      discoveredCount: key.discovered.length,
-      modelCount: isProbableDiscoveryKey(key) ? key.models.length : 0,
-      discoverySkip: keyDiscoverySkip(key),
-    })),
-    liveFailure: outcome.liveFailure,
-    notes: outcome.notes,
-  }));
+  const previewSites: ModelProbePreviewSite[] = outcomes.map((outcome) => {
+    const disabled = disabledModels.get(outcome.site.id);
+    const disabledModelsFound = [...new Set(outcome.keys.flatMap((key) => key.discovered))]
+      .filter((modelName) => disabled?.has(modelName) && matchesInterest(modelName, patterns));
+    return {
+      siteId: outcome.site.id,
+      siteName: outcome.site.name,
+      source: outcome.source,
+      credentialVerified: outcome.keys[0]?.source === 'live' && outcome.keys[0].discovered.length > 0,
+      liveKeyCount: countSiteLiveKeys(outcome),
+      probableKeyCount: outcome.keys.filter(isProbableDiscoveryKey).length,
+      discoveredCount: outcome.discovered.length,
+      models: outcome.models,
+      disabledModels: disabledModelsFound,
+      targetCount: countSiteProbeTargets(outcome),
+      keys: outcome.keys.map((key) => ({
+        tokenId: key.tokenId,
+        tokenName: key.tokenName,
+        isPrimary: key.isPrimary,
+        skipReason: key.skipReason,
+        discoveredCount: key.discovered.length,
+        modelCount: isProbableDiscoveryKey(key) ? key.models.length : 0,
+        discoverySkip: keyDiscoverySkip(key),
+      })),
+      liveFailure: outcome.liveFailure,
+      notes: outcome.notes,
+    };
+  });
 
   // Per-key, matching the runner exactly. See `ModelProbePreview.totalModels`.
   const totalModels = previewSites.reduce((sum, entry) => sum + entry.targetCount, 0);
@@ -929,7 +943,7 @@ async function runActiveModelProbe(
     log('未配置有效的模型兴趣正则，本次不会探测任何模型（空列表按设计匹配 0 个模型）');
   }
 
-  const { sites, skipped: siteSkips, keyConfigs } = await resolveTargetSites(scope);
+  const { sites, skipped: siteSkips, keyConfigs, disabledModels } = await resolveTargetSites(scope);
   for (const skip of siteSkips) {
     log(`跳过站点 ${skip.siteName}（${skip.code}）：${skip.message}`);
   }
@@ -942,9 +956,14 @@ async function runActiveModelProbe(
   const { outcomes, skipped: discoverySkips } = await discoverAcrossSites({
     sites,
     keyConfigs,
+    disabledModels,
     probeConfig,
     interestPatterns: patterns,
     onSite: (outcome) => {
+      const disabled = disabledModels.get(outcome.site.id);
+      const disabledModelsFound = [...new Set(outcome.keys.flatMap((key) => key.discovered))]
+        .filter((modelName) => disabled?.has(modelName) && matchesInterest(modelName, patterns));
+      if (disabledModelsFound.length) log(`站点 ${outcome.site.name}：已跳过 ${disabledModelsFound.length} 个手动禁用模型`);
       log(
         `站点 ${outcome.site.name}：发现 ${outcome.discovered.length} 个模型，`
         + `命中兴趣正则 ${outcome.models.length} 个`,

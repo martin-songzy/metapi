@@ -32,9 +32,16 @@ import {
   saveModelProbeSiteStream,
 } from './modelProbeSiteStreamService.js';
 import { readSiteCustomHeaders } from './siteCustomHeaders.js';
+import {
+  deleteDisabledProbeModels,
+  exportDisabledProbeModels,
+  isDisabledProbeModelSettingKey,
+  replaceDisabledProbeModels,
+} from './modelProbeDisabledModelsService.js';
 
 function isSiteModelProbeSettingKey(key: string): boolean {
-  return isModelProbeHeadersSettingKey(key) || isModelProbeStreamSettingKey(key) || isModelProbeKeyConfigSettingKey(key);
+  return isModelProbeHeadersSettingKey(key) || isModelProbeStreamSettingKey(key)
+    || isModelProbeKeyConfigSettingKey(key) || isDisabledProbeModelSettingKey(key);
 }
 
 const BACKUP_VERSION = '2.1';
@@ -157,6 +164,7 @@ interface AccountsBackupSection {
   // Older backups omit this field and restore with no probe headers.
   siteModelProbeHeaders?: SiteModelProbeHeaders[];
   modelProbeKeyConfigs?: ModelProbeKeySetting[];
+  disabledProbeModels?: Array<{ siteId: number; modelName: string }>;
   accounts: BackupAccountRow[];
   accountTokens: AccountTokenRow[];
   tokenRoutes: TokenRouteRow[];
@@ -1453,6 +1461,7 @@ async function exportAccountsSection(): Promise<AccountsBackupSection> {
     siteApiEndpoints,
     siteModelProbeHeaders: await exportSiteModelProbeHeaders(sites.map((site) => site.id)),
     modelProbeKeyConfigs: await exportModelProbeKeyConfigs(sites.map((site) => site.id)),
+    disabledProbeModels: await exportDisabledProbeModels(sites.map((site) => site.id)),
     accounts: accounts.map(({ balanceUsed: _balanceUsed, lastCheckinAt: _lastCheckinAt, lastBalanceRefresh: _lastBalanceRefresh, ...row }) => row),
     accountTokens,
     tokenRoutes,
@@ -1582,6 +1591,9 @@ function coerceAccountsSection(input: unknown): AccountsBackupSection | null {
     siteApiEndpoints,
     siteModelProbeHeaders,
     modelProbeKeyConfigs: Array.isArray(input.modelProbeKeyConfigs) ? input.modelProbeKeyConfigs as ModelProbeKeySetting[] : [],
+    disabledProbeModels: Array.isArray(input.disabledProbeModels)
+      ? input.disabledProbeModels as Array<{ siteId: number; modelName: string }>
+      : [],
     accounts,
     accountTokens,
     tokenRoutes,
@@ -1999,6 +2011,18 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
     // would abort the entire restore on the foreign key instead of dropping one
     // stale verdict.
     const importedSiteIds = new Set(section.sites.map((row) => row.id));
+    await deleteDisabledProbeModels([...importedSiteIds], tx);
+    const disabledBySite = new Map<number, Set<string>>();
+    for (const row of section.disabledProbeModels || []) {
+      if (!isRecord(row) || typeof row.siteId !== 'number' || !importedSiteIds.has(row.siteId)
+        || typeof row.modelName !== 'string' || !row.modelName.trim() || row.modelName.length > 512) continue;
+      const models = disabledBySite.get(row.siteId) ?? new Set<string>();
+      models.add(row.modelName.trim());
+      disabledBySite.set(row.siteId, models);
+    }
+    for (const siteId of importedSiteIds) {
+      await replaceDisabledProbeModels(siteId, [...(disabledBySite.get(siteId) ?? [])], tx);
+    }
     for (const row of section.siteModelProbeHeaders || []) {
       if (!isRecord(row) || typeof row.siteId !== 'number' || !importedSiteIds.has(row.siteId)) continue;
       const headers = readSiteCustomHeaders(row.headers);

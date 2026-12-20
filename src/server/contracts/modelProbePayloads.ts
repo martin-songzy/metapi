@@ -121,6 +121,11 @@ const modelProbeKeyPayloadSchema = modelProbeKeyConfigSchema.extend({
 });
 const modelProbeSiteConfigPayloadSchema = modelProbeKeyConfigSchema.partial();
 
+const modelProbeModelTogglePayloadSchema = z.object({
+  modelName: z.string().trim().min(1).max(512),
+  disabled: z.boolean(),
+}).strict();
+
 const siteIdSchema = z.number().int().positive();
 
 export const MAX_MODEL_PROBE_SITE_IDS = 200;
@@ -242,6 +247,7 @@ export type ModelProbePreviewPayload = z.output<typeof modelProbePreviewPayloadS
 export type ModelProbeResultsQuery = z.output<typeof modelProbeResultsQuerySchema>;
 export type ModelProbeRunPayload = z.output<typeof modelProbeRunPayloadSchema>;
 export type ModelProbeSiteConfigPayload = z.output<typeof modelProbeSiteConfigPayloadSchema> | z.output<typeof modelProbeKeyPayloadSchema>;
+export type ModelProbeModelTogglePayload = z.output<typeof modelProbeModelTogglePayloadSchema>;
 
 type ParseResult<T> = { success: true; data: T } | { success: false; error: string };
 
@@ -285,6 +291,10 @@ export function parseModelProbeSiteConfigPayload(input: unknown): ParseResult<Mo
     return parseWith(modelProbeKeyPayloadSchema, input, 'key probe config');
   }
   return parseWith(modelProbeSiteConfigPayloadSchema, input, 'site probe config');
+}
+
+export function parseModelProbeModelTogglePayload(input: unknown): ParseResult<ModelProbeModelTogglePayload> {
+  return parseWith(modelProbeModelTogglePayloadSchema, input, 'probe model toggle');
 }
 
 export function parseModelProbePreviewPayload(input: unknown): ParseResult<ModelProbePreviewPayload> {

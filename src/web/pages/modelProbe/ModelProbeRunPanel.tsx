@@ -565,7 +565,8 @@ export default function ModelProbeRunPanel({ sites, isMobile, onRunFinished }: M
           <span style={{ fontWeight: 600, fontSize: 13 }}>{site.siteName}</span>
           {renderCredentialBadge(site)}
           <span style={hintStyle}>
-            {site.models.length} 个模型
+            {site.models.length} 个待测模型
+            {site.disabledModels?.length ? ` · 已跳过 ${site.disabledModels.length} 个手动禁用模型` : ''}
           </span>
         </div>
         {skippedKeys.map((key) => (

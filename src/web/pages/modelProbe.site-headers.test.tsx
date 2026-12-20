@@ -11,6 +11,7 @@ const { apiMock, viewport } = vi.hoisted(() => ({
     getModelProbeConfig: vi.fn(),
     getModelProbeSites: vi.fn(),
     saveModelProbeSiteConfig: vi.fn(),
+    setModelProbeModelDisabled: vi.fn(),
     saveModelProbeConfig: vi.fn(),
   },
   viewport: { isMobile: false },
@@ -82,13 +83,20 @@ beforeEach(() => {
   sites = [
     { id: 1, name: '站点 A', url: 'https://a.example.com', platform: 'newapi', status: 'active',
       probeEndpointType: 'auto', probeUserAgent: '', modelProbeEnabled: true,
-      probeHeaders: { 'x-client': 'saved-a' } },
+      probeHeaders: { 'x-client': 'saved-a' }, probeModels: ['gpt-test', 'claude-test'], disabledProbeModels: [] },
     { id: 2, name: '站点 B', url: 'https://b.example.com', platform: 'newapi', status: 'active',
-      probeEndpointType: 'auto', probeUserAgent: '', modelProbeEnabled: true, probeHeaders: {} },
+      probeEndpointType: 'auto', probeUserAgent: '', modelProbeEnabled: true, probeHeaders: {},
+      probeModels: [], disabledProbeModels: [] },
   ];
   apiMock.getModelProbeConfig.mockResolvedValue({ config, limits });
   apiMock.getModelProbeSites.mockImplementation(async () => ({ sites }));
   apiMock.saveModelProbeConfig.mockImplementation(async (payload) => ({ config: payload }));
+  apiMock.setModelProbeModelDisabled.mockImplementation(async (id, modelName, disabled) => ({
+    success: true,
+    disabledProbeModels: disabled
+      ? [...(sites.find((site) => site.id === id)?.disabledProbeModels ?? []), modelName]
+      : (sites.find((site) => site.id === id)?.disabledProbeModels ?? []).filter((name) => name !== modelName),
+  }));
   apiMock.saveModelProbeSiteConfig.mockImplementation(async (id, payload) => {
     const saved = { ...sites.find((site) => site.id === id)!, ...payload };
     sites = sites.map((site) => site.id === id ? saved : site);
@@ -112,6 +120,17 @@ describe('ModelProbe settings tab site headers', () => {
     expect(selectors).toHaveLength(1);
     expect(selectors[0].props.options[0].label).toContain('已自定义');
     expect(apiMock.getModelProbeSites).toHaveBeenCalledTimes(1);
+  });
+
+  it('toggles exact site-model participation without altering sibling sites', async () => {
+    await renderSettings();
+    const checkbox = testId('model-probe-model-toggle-1-gpt-test').findByType('input');
+    expect(checkbox.props.checked).toBe(true);
+    await act(async () => { checkbox.props.onChange({ target: { checked: false } }); });
+    expect(apiMock.setModelProbeModelDisabled).toHaveBeenCalledWith(1, 'gpt-test', true);
+    expect(testId('model-probe-model-toggle-1-gpt-test').findByType('input').props.checked).toBe(false);
+    expect(testId('model-probe-model-toggle-1-claude-test').findByType('input').props.checked).toBe(true);
+    expect(collectText(testId('model-probe-disabled-models-1'))).toContain('已禁用');
   });
 
   it('uses the original save for headers, endpoint, response mode, User-Agent and participation', async () => {

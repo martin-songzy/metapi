@@ -28,7 +28,8 @@ const endpointOptions = modelProbeEndpointOptions();
 export function siteHasProbeOverride(site: ModelProbeSite): boolean {
   return (site.keys ?? [site]).some((key) => key.modelProbeEnabled === false || key.probeStream === true
     || normalizeModelProbeEndpointType(key.probeEndpointType) !== 'auto'
-    || !!key.probeUserAgent?.trim() || Object.keys(key.probeHeaders ?? {}).length > 0);
+    || !!key.probeUserAgent?.trim() || Object.keys(key.probeHeaders ?? {}).length > 0)
+    || (site.disabledProbeModels?.length ?? 0) > 0;
 }
 
 export default function ModelProbeSitesPanel({ sites, userAgents, isMobile, onSaved }: Props) {
@@ -39,6 +40,7 @@ export default function ModelProbeSitesPanel({ sites, userAgents, isMobile, onSa
   // Keep only unsaved edits. A sibling's save replaces the site but must not reset them.
   const [drafts, setDrafts] = useState<Record<string, ModelProbeSiteDraft>>({});
   const [saving, setSaving] = useState<Record<number, string>>({});
+  const [modelSaving, setModelSaving] = useState<Record<string, boolean>>({});
   const userAgentOptions = useMemo(() => siteUserAgentOptions(userAgents), [userAgents]);
   const filtered = sites.filter((site) => `${site.name} ${site.url} ${site.platform}`.toLowerCase().includes(keyword.trim().toLowerCase()));
   const selected = filtered.find((site) => site.id === selectedId) ?? filtered[0];
@@ -136,6 +138,46 @@ export default function ModelProbeSitesPanel({ sites, userAgents, isMobile, onSa
     );
   }
 
+  async function toggleModel(site: ModelProbeSite, modelName: string, enabled: boolean) {
+    const key = `${site.id}:${modelName}`;
+    setModelSaving((current) => ({ ...current, [key]: true }));
+    try {
+      const result = await api.setModelProbeModelDisabled(site.id, modelName, !enabled);
+      onSaved({ ...site, disabledProbeModels: result.disabledProbeModels });
+      toast.success(enabled ? `已恢复测试：${modelName}` : `已停止测试：${modelName}`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '模型测试设置保存失败');
+    } finally {
+      setModelSaving((current) => { const { [key]: _done, ...rest } = current; return rest; });
+    }
+  }
+
+  function renderModelTestSettings(site: ModelProbeSite) {
+    return (
+      <section data-testid={`model-probe-disabled-models-${site.id}`} style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--color-border)' }}>
+        <strong style={{ fontSize: 13 }}>模型级别测试开关</strong>
+        <p style={muted}>关闭后仅跳过该站点该模型的主动探测，不影响其他站点或路由。列表来自本地模型目录和已有探测记录。</p>
+        {(site.probeModels ?? []).length === 0 ? <p style={muted}>暂无本地已知模型；完成一次测试后即可设置。</p> : (
+          <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fill, minmax(240px, 1fr))', gap: 6 }}>
+            {(site.probeModels ?? []).map((modelName) => {
+              const disabled = (site.disabledProbeModels ?? []).includes(modelName);
+              const key = `${site.id}:${modelName}`;
+              return (
+                <label key={modelName} data-testid={`model-probe-model-toggle-${site.id}-${encodeURIComponent(modelName)}`}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, padding: '5px 8px', border: '1px solid var(--color-border)', borderRadius: 6 }}>
+                  <input type="checkbox" aria-label={`测试模型 ${modelName}`} checked={!disabled} disabled={!!modelSaving[key]}
+                    onChange={(event) => void toggleModel(site, modelName, event.target.checked)} />
+                  <span title={modelName} style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere', fontFamily: 'var(--font-mono, monospace)', fontSize: 12 }}>{modelName}</span>
+                  <span style={muted}>{modelSaving[key] ? '保存中…' : disabled ? '已禁用' : '参与'}</span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    );
+  }
+
   return (
     <div className="card" data-testid="model-probe-sites-panel" style={{ padding: isMobile ? 12 : 18 }}>
       <strong>站点探测设置</strong>
@@ -159,6 +201,7 @@ export default function ModelProbeSitesPanel({ sites, userAgents, isMobile, onSa
             {selected.keys === undefined ? renderKey(selected) : selected.keys.length
               ? selected.keys.map((key) => renderKey(selected, key))
               : <p style={muted}>没有可用账号，请先在连接管理中检查账号状态和 Key。</p>}
+            {renderModelTestSettings(selected)}
           </div>
         </> : <div className="empty-state-title">没有匹配的站点</div>}
       </div>

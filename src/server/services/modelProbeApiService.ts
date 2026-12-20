@@ -3,6 +3,7 @@ import { asc, desc, eq, inArray } from 'drizzle-orm';
 import { saveModelProbeHeaders } from './modelProbeHeadersService.js';
 import { saveModelProbeSiteStream } from './modelProbeSiteStreamService.js';
 import { listProbeKeyLabels } from './modelProbeDiscoveryService.js';
+import { listDisabledProbeModels, saveDisabledProbeModel } from './modelProbeDisabledModelsService.js';
 import { loadModelProbeKeyConfigs, saveModelProbeKeyConfig, type ModelProbeKeyConfig, type ModelProbeKeyConfigs } from './modelProbeKeyConfigService.js';
 import type { ModelProbeSiteConfigPayload } from '../contracts/modelProbePayloads.js';
 import { listConnectionManagementSiteIds } from './connectionManagementSiteScopeService.js';
@@ -212,6 +213,7 @@ export type ModelProbePreviewSiteResponse = {
   probableKeyCount: number;
   discoveredCount: number;
   models: string[];
+  disabledModels?: string[];
   /** Probe requests this site contributes: the (key × model) product, not `models.length`. */
   targetCount: number;
   keys: ModelProbePreviewKeyResponse[];
@@ -262,6 +264,7 @@ export function toModelProbePreviewResponse(preview: ModelProbePreview): ModelPr
       probableKeyCount: site.probableKeyCount,
       discoveredCount: site.discoveredCount,
       models: [...site.models],
+      disabledModels: [...(site.disabledModels ?? [])],
       targetCount: site.targetCount,
       // Key NAMES are operator-authored labels, never credentials: the discovery
       // structures carry the secret in a sibling field that is deliberately not
@@ -548,6 +551,8 @@ export type ModelProbeSiteView = ModelProbeKeyConfig & {
   platform: string;
   status: string;
   keys: Array<Awaited<ReturnType<typeof listProbeKeyLabels>>[number] & ModelProbeKeyConfig>;
+  probeModels: string[];
+  disabledProbeModels: string[];
 };
 
 /**
@@ -565,7 +570,33 @@ const siteViewColumns = {
   modelProbeEnabled: schema.sites.modelProbeEnabled,
 };
 
-async function toSiteView(row: Pick<typeof schema.sites.$inferSelect, keyof typeof siteViewColumns>, configs: ModelProbeKeyConfigs): Promise<ModelProbeSiteView> {
+async function listProbeModels(siteIds: number[]): Promise<Map<number, Set<string>>> {
+  const models = new Map(siteIds.map((siteId) => [siteId, new Set<string>()]));
+  if (siteIds.length === 0) return models;
+  const [siteResults, keyResults, available, tokenAvailable] = await Promise.all([
+    db.selectDistinct({ siteId: schema.modelProbeResults.siteId, modelName: schema.modelProbeResults.modelName })
+      .from(schema.modelProbeResults).where(inArray(schema.modelProbeResults.siteId, siteIds)).all(),
+    db.selectDistinct({ siteId: schema.modelProbeKeyResults.siteId, modelName: schema.modelProbeKeyResults.modelName })
+      .from(schema.modelProbeKeyResults).where(inArray(schema.modelProbeKeyResults.siteId, siteIds)).all(),
+    db.selectDistinct({ siteId: schema.accounts.siteId, modelName: schema.modelAvailability.modelName })
+      .from(schema.modelAvailability).innerJoin(schema.accounts, eq(schema.modelAvailability.accountId, schema.accounts.id))
+      .where(inArray(schema.accounts.siteId, siteIds)).all(),
+    db.selectDistinct({ siteId: schema.accounts.siteId, modelName: schema.tokenModelAvailability.modelName })
+      .from(schema.tokenModelAvailability)
+      .innerJoin(schema.accountTokens, eq(schema.tokenModelAvailability.tokenId, schema.accountTokens.id))
+      .innerJoin(schema.accounts, eq(schema.accountTokens.accountId, schema.accounts.id))
+      .where(inArray(schema.accounts.siteId, siteIds)).all(),
+  ]);
+  for (const row of [...siteResults, ...keyResults, ...available, ...tokenAvailable]) models.get(row.siteId)?.add(row.modelName);
+  return models;
+}
+
+async function toSiteView(
+  row: Pick<typeof schema.sites.$inferSelect, keyof typeof siteViewColumns>,
+  configs: ModelProbeKeyConfigs,
+  probeModels: Set<string>,
+  disabledProbeModels: Set<string>,
+): Promise<ModelProbeSiteView> {
   const defaults = configs.get(row);
   const keys = (await listProbeKeyLabels(row.id)).map((key) => ({
     ...key, ...configs.get(row, key.accountId, key.tokenId),
@@ -573,6 +604,8 @@ async function toSiteView(row: Pick<typeof schema.sites.$inferSelect, keyof type
   return {
     id: row.id, name: row.name, url: row.url, platform: row.platform, status: row.status || 'active',
     ...defaults, keys,
+    probeModels: [...new Set([...probeModels, ...disabledProbeModels])].sort((a, b) => a.localeCompare(b)),
+    disabledProbeModels: [...disabledProbeModels],
     modelProbeEnabled: keys.length ? keys.some((key) => key.modelProbeEnabled && !key.skipReason) : defaults.modelProbeEnabled,
   };
 }
@@ -593,7 +626,10 @@ export async function listModelProbeSites(): Promise<ModelProbeSiteView[]> {
     .all();
 
   const configs = await loadModelProbeKeyConfigs(rows);
-  return Promise.all(rows.map((row) => toSiteView(row, configs)));
+  const [models, disabled] = await Promise.all([
+    listProbeModels(rows.map((row) => row.id)), listDisabledProbeModels(rows.map((row) => row.id)),
+  ]);
+  return Promise.all(rows.map((row) => toSiteView(row, configs, models.get(row.id) ?? new Set(), disabled.get(row.id) ?? new Set())));
 }
 
 /**
@@ -645,7 +681,23 @@ export async function updateModelProbeSiteConfig(
     return row ?? null;
   });
   if (!saved || saved === 'stale_key') return saved;
-  return toSiteView(saved, await loadModelProbeKeyConfigs([saved]));
+  return toSiteView(
+    saved,
+    await loadModelProbeKeyConfigs([saved]),
+    (await listProbeModels([saved.id])).get(saved.id) ?? new Set(),
+    (await listDisabledProbeModels([saved.id])).get(saved.id) ?? new Set(),
+  );
+}
+
+export async function updateModelProbeModelDisabled(siteId: number, modelName: string, disabled: boolean): Promise<string[] | null> {
+  const exists = await db.transaction(async (tx) => {
+    const site = await tx.select({ id: schema.sites.id }).from(schema.sites).where(eq(schema.sites.id, siteId)).get();
+    if (!site) return false;
+    await saveDisabledProbeModel(siteId, modelName, disabled, tx);
+    return true;
+  });
+  if (!exists) return null;
+  return [...((await listDisabledProbeModels([siteId])).get(siteId) ?? [])];
 }
 
 export type ModelProbeRunRequest = {

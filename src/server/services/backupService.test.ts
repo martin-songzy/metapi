@@ -524,6 +524,7 @@ describe('backupService', () => {
 
   it('restores only matching key profiles with accounts, clears them on legacy restore and deletion', async () => {
     const profiles = await import('./modelProbeKeyConfigService.js');
+    const disabled = await import('./modelProbeDisabledModelsService.js');
     const { deleteSite } = await import('./siteDeletionService.js');
     await db.insert(schema.sites).values({ id: 1, name: 'source', url: 'https://source.example.com', platform: 'new-api' }).run();
     await db.insert(schema.accounts).values({ id: 2, siteId: 1, username: 'user', accessToken: 'session' }).run();
@@ -531,9 +532,12 @@ describe('backupService', () => {
     const value = { siteId: 1, accountId: 2, tokenId: 3, probeStream: true, probeEndpointType: 'responses' as const,
       probeHeaders: { 'x-probe-key': 'extra' }, probeUserAgent: 'extra/1', modelProbeEnabled: false };
     await profiles.saveModelProbeKeyConfig(value);
+    await disabled.saveDisabledProbeModel(1, 'gpt-disabled', true);
     const backup = JSON.parse(JSON.stringify(await backupService.exportBackup('all')));
     expect(backup.accounts.modelProbeKeyConfigs).toEqual([value]);
+    expect(backup.accounts.disabledProbeModels).toEqual([{ siteId: 1, modelName: 'gpt-disabled' }]);
     expect(JSON.stringify(backup.preferences)).not.toContain('model_probe_key_v1:');
+    expect(JSON.stringify(backup.preferences)).not.toContain('model_probe_disabled_model_v1:');
     backup.accounts.modelProbeKeyConfigs.push({ ...value, tokenId: 33 }, { ...value, accountId: 99 });
     await profiles.saveModelProbeKeyConfig({ ...value, tokenId: 33 });
     await profiles.saveModelProbeKeyConfig({ ...value, accountId: 12 });
@@ -545,12 +549,17 @@ describe('backupService', () => {
     expect(await profiles.exportModelProbeKeyConfigs([1])).toEqual([{ ...value, accountId: 12 }]);
     await backupService.importBackup(backup);
     expect(await profiles.exportModelProbeKeyConfigs([1])).toEqual([value]);
+    expect(await disabled.exportDisabledProbeModels([1])).toEqual([{ siteId: 1, modelName: 'gpt-disabled' }]);
     delete backup.accounts.modelProbeKeyConfigs;
+    delete backup.accounts.disabledProbeModels;
     await backupService.importBackup(backup);
     expect(await profiles.exportModelProbeKeyConfigs([1])).toEqual([]);
+    expect(await disabled.exportDisabledProbeModels([1])).toEqual([]);
     await profiles.saveModelProbeKeyConfig(value);
+    await disabled.saveDisabledProbeModel(1, 'gpt-disabled', true);
     await deleteSite(1);
     expect(await profiles.exportModelProbeKeyConfigs([1])).toEqual([]);
+    expect(await disabled.exportDisabledProbeModels([1])).toEqual([]);
   });
 
   it('roundtrips active model probe results', async () => {
