@@ -28,3 +28,6 @@ docs/plan/
 docs/plans/
 .ace-tool/
 draft.md
+
+# Machine-local deployment/operator notes (do not commit)
+/AGENTS.local.md

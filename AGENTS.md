@@ -1,5 +1,7 @@
 # Metapi Engineering Rules
 
+> 本机专用的 Render 部署备忘见根目录 [`AGENTS.local.md`](./AGENTS.local.md)。该文件由 `.gitignore` 排除，其他新 session 在处理部署、上线或重启前应先读取；如果文件不可用，不要从通用部署示例猜测当前环境配置。
+
 These rules apply to the whole repository unless a deeper `AGENTS.md` overrides
 them. They are intentionally opinionated and mechanical so humans and agents can
 make small, consistent changes without re-learning the codebase each time.
