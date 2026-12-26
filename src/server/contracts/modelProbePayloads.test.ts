@@ -7,6 +7,7 @@ import {
   parseModelProbeResultsQuery,
   parseModelProbeRunPayload,
   parseModelProbeSiteConfigPayload,
+  modelProbeKeyConfigSchema,
 } from './modelProbePayloads.js';
 
 describe('parseModelProbeConfigPayload', () => {
@@ -231,6 +232,24 @@ describe('parseModelProbeSiteConfigPayload', () => {
     const invalid = parseModelProbeSiteConfigPayload({ modelProbeEnabled: 'false' });
     expect(invalid.success).toBe(false);
     if (!invalid.success) expect(invalid.error).toContain('modelProbeEnabled');
+  });
+
+  it('accepts supported client simulations and defaults legacy key configs to none', () => {
+    for (const probeClientSimulation of ['none', 'cloudcode', 'codex', 'pi', 'antigravity']) {
+      const result = parseModelProbeSiteConfigPayload({ probeClientSimulation });
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.probeClientSimulation).toBe(probeClientSimulation);
+    }
+
+    const invalid = parseModelProbeSiteConfigPayload({ probeClientSimulation: 'unknown-client' });
+    expect(invalid.success).toBe(false);
+    if (!invalid.success) expect(invalid.error).toContain('probeClientSimulation');
+
+    const legacyKeyConfig = modelProbeKeyConfigSchema.safeParse({
+      probeEndpointType: 'auto', probeStream: false, probeUserAgent: '', probeHeaders: {}, modelProbeEnabled: true,
+    });
+    expect(legacyKeyConfig.success).toBe(true);
+    if (legacyKeyConfig.success) expect(legacyKeyConfig.data.probeClientSimulation).toBe('none');
   });
 
   it('trims the user agent and rejects one longer than 512 characters', () => {

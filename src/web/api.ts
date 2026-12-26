@@ -1,4 +1,5 @@
 import { clearAuthSession, getAuthToken } from "./authSession.js";
+import type { ModelProbeClientSimulation } from '../shared/modelProbeClientSimulation.js';
 
 type BufferLike = {
   from(data: ArrayBuffer): { toString(encoding: "base64"): string };
@@ -860,6 +861,7 @@ export type ModelProbeKeyProfile = {
   probeEndpointType: ModelProbeEndpointTypeOption;
   probeStream: boolean;
   probeUserAgent: string;
+  probeClientSimulation?: ModelProbeClientSimulation;
   probeHeaders: Record<string, string>;
   modelProbeEnabled: boolean;
 };
@@ -874,6 +876,7 @@ export type ModelProbeSite = {
   probeEndpointType: ModelProbeEndpointTypeOption;
   probeStream?: boolean;
   probeUserAgent: string;
+  probeClientSimulation?: ModelProbeClientSimulation;
   probeHeaders: Record<string, string>;
   modelProbeEnabled: boolean;
 };
@@ -889,6 +892,7 @@ export type ModelProbeSiteConfigPayload = {
   probeEndpointType?: ModelProbeEndpointTypeOption;
   probeStream?: boolean;
   probeUserAgent?: string;
+  probeClientSimulation?: ModelProbeClientSimulation;
   probeHeaders?: Record<string, string>;
   modelProbeEnabled?: boolean;
 };

@@ -1,3 +1,4 @@
+import type { ModelProbeClientSimulation } from '../../../shared/modelProbeClientSimulation.js';
 import {
   MODEL_PROBE_ENDPOINT_TYPES,
   normalizeModelProbeEndpointType,
@@ -471,6 +472,7 @@ export function probeHeadersFromRows(rows: readonly ModelProbeHeaderRow[]): Reco
 
 export type ModelProbeSiteDraft = {
   probeHeaderRows: ModelProbeHeaderRow[];
+  probeClientSimulation: ModelProbeClientSimulation;
   probeEndpointType: ModelProbeEndpointType;
   probeStream: boolean;
   modelProbeEnabled: boolean;
@@ -519,12 +521,13 @@ export function siteUserAgentOptions(
 }
 
 export function siteDraftFromSite(
-  site: Pick<ModelProbeSite, 'probeHeaders' | 'probeEndpointType' | 'probeStream' | 'probeUserAgent' | 'modelProbeEnabled'>,
+  site: Pick<ModelProbeSite, 'probeHeaders' | 'probeEndpointType' | 'probeStream' | 'probeUserAgent' | 'probeClientSimulation' | 'modelProbeEnabled'>,
   presets: readonly ModelProbeUserAgentPreset[],
 ): ModelProbeSiteDraft {
   const stored = String(site.probeUserAgent ?? '').trim();
   const common = {
     probeHeaderRows: probeHeaderRowsFromHeaders(site.probeHeaders),
+    probeClientSimulation: site.probeClientSimulation ?? 'none',
     probeEndpointType: normalizeModelProbeEndpointType(site.probeEndpointType),
     probeStream: site.probeStream === true,
     modelProbeEnabled: site.modelProbeEnabled !== false,
@@ -587,7 +590,8 @@ function resolveDraftUserAgent(
 }
 
 export function siteDraftEquals(left: ModelProbeSiteDraft, right: ModelProbeSiteDraft): boolean {
-  return left.probeEndpointType === right.probeEndpointType
+  return left.probeClientSimulation === right.probeClientSimulation
+    && left.probeEndpointType === right.probeEndpointType
     && left.probeStream === right.probeStream
     && left.modelProbeEnabled === right.modelProbeEnabled
     && left.userAgentChoice === right.userAgentChoice

@@ -1,5 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { api, type ModelProbeKeyProfile, type ModelProbeSite, type ModelProbeUserAgentPreset } from '../../api.js';
+import {
+  MODEL_PROBE_CLIENT_SIMULATION_OPTIONS,
+  normalizeModelProbeClientSimulation,
+} from '../../../shared/modelProbeClientSimulation.js';
 import { useToast } from '../../components/Toast.js';
 import { MobileCard } from '../../components/MobileCard.js';
 import ModernSelect from '../../components/ModernSelect.js';
@@ -28,6 +32,7 @@ const endpointOptions = modelProbeEndpointOptions();
 export function siteHasProbeOverride(site: ModelProbeSite): boolean {
   return (site.keys ?? [site]).some((key) => key.modelProbeEnabled === false || key.probeStream === true
     || normalizeModelProbeEndpointType(key.probeEndpointType) !== 'auto'
+    || (key.probeClientSimulation ?? 'none') !== 'none'
     || !!key.probeUserAgent?.trim() || Object.keys(key.probeHeaders ?? {}).length > 0);
 }
 
@@ -52,6 +57,7 @@ export default function ModelProbeSitesPanel({ sites, userAgents, isMobile, onSa
     const saved = siteDraftFromSite(key ?? site, userAgents);
     const draft = drafts[id] ?? saved;
     const locked = !!saving[site.id];
+    const simulationSelected = draft.probeClientSimulation !== 'none';
     const update = (patch: Partial<ModelProbeSiteDraft>) => setDrafts((prev) => ({
       ...prev, [id]: { ...(prev[id] ?? saved), ...patch },
     }));
@@ -60,7 +66,12 @@ export default function ModelProbeSitesPanel({ sites, userAgents, isMobile, onSa
       setSaving((prev) => ({ ...prev, [site.id]: id }));
       try {
         const payload = siteConfigPayloadFromDraft(draft, userAgents, site.probeStream === true);
-        if (key) Object.assign(payload, { accountId: key.accountId, tokenId: key.tokenId, probeStream: draft.probeStream });
+        if (key) Object.assign(payload, {
+          accountId: key.accountId,
+          tokenId: key.tokenId,
+          probeStream: draft.probeStream,
+          probeClientSimulation: draft.probeClientSimulation,
+        });
         const response = await api.saveModelProbeSiteConfig(site.id, payload);
         onSaved(response.site);
         setDrafts(({ [id]: _saved, ...rest }) => rest);
@@ -98,11 +109,22 @@ export default function ModelProbeSitesPanel({ sites, userAgents, isMobile, onSa
             value={draft.probeStream ? 'stream' : 'non-stream'} onChange={(value) => update({ probeStream: value === 'stream' })}
             options={[{ value: 'non-stream', label: '非流式' }, { value: 'stream', label: '流式' }]} /></div>
         </div>
+        {key && <>
+          <div style={{ ...rowStyle, gridTemplateColumns: 'auto minmax(0, 1fr)' }}>
+            <span style={muted}>模拟客户端</span>
+            <ModernSelect data-testid={`model-probe-site-client-simulation-${id}`} size="sm" disabled={locked}
+              options={[...MODEL_PROBE_CLIENT_SIMULATION_OPTIONS]} value={draft.probeClientSimulation}
+              onChange={(value) => update({ probeClientSimulation: normalizeModelProbeClientSimulation(value) })} />
+          </div>
+          {simulationSelected && <div style={muted} data-testid={`model-probe-site-client-simulation-note-${id}`}>
+            已选客户端模拟：UA 和额外请求头将由模拟配置接管；切回“不模拟”后恢复使用下方手动设置。
+          </div>}
+        </>}
         <div style={{ ...rowStyle, gridTemplateColumns: custom ? 'auto minmax(0, 1fr) minmax(0, 2fr)' : 'auto minmax(0, 1fr)' }}>
           <span style={muted}>{isMobile ? 'UA' : 'User-Agent'}</span>
-          <ModernSelect data-testid={`model-probe-site-user-agent-${id}`} size="sm" disabled={locked} options={userAgentOptions}
+          <ModernSelect data-testid={`model-probe-site-user-agent-${id}`} size="sm" disabled={locked || simulationSelected} options={userAgentOptions}
             value={draft.userAgentChoice} onChange={(value) => update({ userAgentChoice: value })} />
-          {custom && <input type="text" data-testid={`model-probe-site-user-agent-custom-${id}`} style={inputStyle} disabled={locked}
+          {custom && <input type="text" data-testid={`model-probe-site-user-agent-custom-${id}`} style={inputStyle} disabled={locked || simulationSelected}
             value={draft.customUserAgent} placeholder="留空表示继承全局默认 UA" onChange={(event) => update({ customUserAgent: event.target.value })} />}
         </div>
         {custom && !draft.customUserAgent.trim() && <div style={muted} data-testid={`model-probe-site-user-agent-blank-${id}`}>留空保存后将继承全局 User-Agent。</div>}
@@ -113,16 +135,16 @@ export default function ModelProbeSitesPanel({ sites, userAgents, isMobile, onSa
             });
             return (
               <div key={row.id} style={{ ...rowStyle, gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 3fr) auto' }}>
-                <input aria-label={`请求头 ${index + 1} · ${name}`} style={inputStyle} value={row.name} placeholder="请求头名称" disabled={locked}
+                <input aria-label={`请求头 ${index + 1} · ${name}`} style={inputStyle} value={row.name} placeholder="请求头名称" disabled={locked || simulationSelected}
                   onChange={(event) => editRow({ name: event.target.value })} />
-                <input aria-label={`值 ${index + 1} · ${name}`} style={inputStyle} value={row.value} autoComplete="off" placeholder="请求头的值" disabled={locked}
+                <input aria-label={`值 ${index + 1} · ${name}`} style={inputStyle} value={row.value} autoComplete="off" placeholder="请求头的值" disabled={locked || simulationSelected}
                   onChange={(event) => editRow({ value: event.target.value })} />
-                <button type="button" className="btn btn-ghost btn-sm" aria-label={`删除请求头 ${index + 1} · ${name}`} disabled={locked}
+                <button type="button" className="btn btn-ghost btn-sm" aria-label={`删除请求头 ${index + 1} · ${name}`} disabled={locked || simulationSelected}
                   onClick={() => update({ probeHeaderRows: draft.probeHeaderRows.filter((entry) => entry.id !== row.id) })}>删除</button>
               </div>
             );
           })}
-          <button type="button" className="btn btn-ghost btn-sm" style={{ justifySelf: 'start' }} disabled={locked}
+          <button type="button" className="btn btn-ghost btn-sm" style={{ justifySelf: 'start' }} disabled={locked || simulationSelected}
             onClick={() => update({ probeHeaderRows: [...draft.probeHeaderRows, createModelProbeHeaderRow()] })}>添加请求头</button>
         </div>
       </section>
@@ -139,8 +161,8 @@ export default function ModelProbeSitesPanel({ sites, userAgents, isMobile, onSa
   return (
     <div className="card" data-testid="model-probe-sites-panel" style={{ padding: isMobile ? 12 : 18 }}>
       <strong>站点探测设置</strong>
-      <p style={muted}>选择站点后，可分别设置优先账号下每把 Key 的接口类型、探测响应方式和请求头。网页和 Telegram 共用这些设置。关闭检测后会跳过该 Key 的目录和模型请求。<br />
-        UA 留空即继承全局。如需不发送 UA，请将全局默认值设为「自定义 / 不发送」。额外请求头仅用于模型测试，请求自带的鉴权头优先。</p>
+      <p style={muted}>选择站点后，可分别设置优先账号下每把 Key 的接口类型、探测响应方式、模拟客户端和请求头。网页和 Telegram 共用这些设置。关闭检测后会跳过该 Key 的目录和模型请求。<br />
+        UA 留空即继承全局；如需不发送 UA，请将全局默认值设为「自定义 / 不发送」。选中客户端模拟后，模拟配置会取代手动 UA 和额外请求头；切回“不模拟”后恢复使用手动设置。额外请求头仅用于模型测试，请求自带的鉴权头优先。</p>
       <ResponsiveFilterPanel isMobile={isMobile} mobileOpen={filterOpen} onMobileOpen={() => setFilterOpen(true)}
         onMobileClose={() => setFilterOpen(false)} mobileTitle="筛选站点" mobileContent={filter} desktopContent={filter} />
       <div data-testid="model-probe-site-selector-layout" style={{ ...rowStyle, marginTop: 10 }}>

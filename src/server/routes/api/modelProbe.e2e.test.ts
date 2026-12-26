@@ -38,6 +38,9 @@ type UpstreamRequestRecord = {
   userAgent: string;
   authorization: string;
   probeHeader: string;
+  googleApiClient: string;
+  originator: string;
+  clientVersion: string;
   body: Record<string, unknown> | null;
 };
 
@@ -105,6 +108,9 @@ function startFakeUpstream(): Promise<Server> {
         userAgent: String(request.headers['user-agent'] ?? ''),
         authorization: String(request.headers.authorization ?? ''),
         probeHeader: String(request.headers['x-probe-key'] ?? ''),
+        googleApiClient: String(request.headers['x-goog-api-client'] ?? ''),
+        originator: String(request.headers.originator ?? ''),
+        clientVersion: String(request.headers.version ?? ''),
         body,
       };
       upstreamRequests.push(record);
@@ -648,6 +654,43 @@ describe('active model probe end to end', () => {
     expect(posts).toHaveLength(1);
     expect(posts[0]?.userAgent).toBe('metapi-site-ua/9.9');
     expect((await listResults())[0]?.userAgentUsed).toBe('metapi-site-ua/9.9');
+  }, 60_000);
+
+  it('simulates supported clients per key and replaces manual User-Agent and headers', async () => {
+    const clients = [
+      { id: 'cloudcode', userAgent: 'GeminiCLI/0.31.0/unknown (win32; x64)', googleApiClient: 'google-genai-sdk/1.41.0 gl-node/v22.19.0', originator: '', clientVersion: '' },
+      { id: 'codex', userAgent: 'codex_cli_rs/0.137.0 (Mac OS 26.0.1; arm64) Apple_Terminal/464', googleApiClient: '', originator: 'codex_cli_rs', clientVersion: '0.137.0' },
+      { id: 'pi', userAgent: 'pi', googleApiClient: '', originator: '', clientVersion: '' },
+      { id: 'antigravity', userAgent: 'antigravity/1.19.6 darwin/arm64', googleApiClient: '', originator: '', clientVersion: '' },
+    ] as const;
+    const siteIds: number[] = [];
+    for (const client of clients) {
+      const siteId = await insertSite({ slug: client.id, name: `simulate-${client.id}`, probeEndpointType: 'chat' });
+      const accountId = await insertAccount(siteId);
+      siteIds.push(siteId);
+      const saved = await api('PUT', `/api/model-probe/sites/${siteId}`, {
+        accountId, tokenId: 0, modelProbeEnabled: true, probeEndpointType: 'chat', probeStream: false,
+        probeUserAgent: 'manual-agent/1', probeHeaders: { 'x-probe-key': 'manual-header' },
+        probeClientSimulation: client.id,
+      });
+      expect(saved.status).toBe(200);
+      expect(saved.payload.site.keys[0].probeClientSimulation).toBe(client.id);
+    }
+    await putConfig({ interestPatterns: ['^probe-model$'] });
+    upstreamModels = ['probe-model'];
+    await runProbe({ siteIds });
+
+    const posts = probePosts();
+    expect(posts).toHaveLength(clients.length);
+    for (const [index, client] of clients.entries()) {
+      expect(posts[index]).toMatchObject({
+        userAgent: client.userAgent,
+        probeHeader: '',
+        googleApiClient: client.googleApiClient,
+        originator: client.originator,
+        clientVersion: client.clientVersion,
+      });
+    }
   }, 60_000);
 
   // Property 3b: the inversion fixed in 6cdddd3 — blank means INHERIT, not "send none".

@@ -4,6 +4,7 @@ import { config } from '../config.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { listConnectionManagementSiteIds } from './connectionManagementSiteScopeService.js';
 import { normalizeModelProbeEndpointType } from '../../shared/modelProbeEndpointTypes.js';
+import { resolveModelProbeClientSimulation } from './modelProbeClientSimulation.js';
 import {
   appendBackgroundTaskLog,
   getBackgroundTask,
@@ -1140,7 +1141,14 @@ async function runActiveModelProbe(
     // only from keys carrying a usable value, so this is non-empty by construction.
     const credential = target.key.credential || '';
     const keyConfig = target.key.config;
-    const userAgent = resolveModelProbeUserAgent(probeConfig, keyConfig.probeUserAgent);
+    const clientSimulation = resolveModelProbeClientSimulation(keyConfig.probeClientSimulation);
+    const userAgent = clientSimulation?.userAgent ?? resolveModelProbeUserAgent(probeConfig, keyConfig.probeUserAgent);
+    // Include User-Agent in the profile header set too: site-level custom headers
+    // are merged after the generated request and otherwise could shadow the
+    // selected client fingerprint. Manual per-key headers are replaced atomically.
+    const probeHeaders = clientSimulation
+      ? { 'user-agent': clientSimulation.userAgent, ...clientSimulation.headers }
+      : keyConfig.probeHeaders;
     const endpointType = normalizeModelProbeEndpointType(keyConfig.probeEndpointType);
     // 'auto' keeps the capability-derived endpoint with cross-protocol fallback;
     // anything else pins one endpoint so the verdict describes what was chosen.
@@ -1170,7 +1178,7 @@ async function runActiveModelProbe(
         // `PROXY_ROUTING_ENABLED` and the probe config's `syncToRouting`, whereas
         // `runPostRefreshProbeIfEnabled` writes it on a per-site switch alone.
         nonSuccessVerdict: 'strict',
-        probeHeaders: keyConfig.probeHeaders,
+        probeHeaders,
         ...(keyConfig.probeStream ? { stream: true } : {}),
         ...(userAgent ? { userAgent } : {}),
         ...(forcedEndpoint ? { forcedEndpoint } : {}),

@@ -2,6 +2,10 @@ import { z } from 'zod';
 import { parseSiteCustomHeadersInput } from '../services/siteCustomHeaders.js';
 
 import {
+  MODEL_PROBE_CLIENT_SIMULATION_IDS,
+  type ModelProbeClientSimulation,
+} from '../../shared/modelProbeClientSimulation.js';
+import {
   MODEL_PROBE_ENDPOINT_TYPES,
   type ModelProbeEndpointType,
 } from '../../shared/modelProbeEndpointTypes.js';
@@ -93,11 +97,14 @@ export { MODEL_PROBE_ENDPOINT_TYPES, type ModelProbeEndpointType };
  */
 export const probeEndpointTypeSchema = z.enum(MODEL_PROBE_ENDPOINT_TYPES);
 export const probeUserAgentSchema = z.string().trim().max(MAX_PROBE_USER_AGENT_LENGTH);
+export const probeClientSimulationSchema = z.enum(MODEL_PROBE_CLIENT_SIMULATION_IDS).default('none');
+export type { ModelProbeClientSimulation };
 
 export const modelProbeKeyConfigSchema = z.object({
   probeEndpointType: probeEndpointTypeSchema,
   probeStream: z.boolean(),
   probeUserAgent: probeUserAgentSchema,
+  probeClientSimulation: probeClientSimulationSchema,
   probeHeaders: z.record(z.string(), z.string()).superRefine((headers, ctx) => {
     const seen = new Set<string>();
     for (const [name, value] of Object.entries(headers)) {

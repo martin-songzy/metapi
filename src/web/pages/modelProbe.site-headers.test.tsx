@@ -319,12 +319,38 @@ describe('ModelProbe settings tab site headers', () => {
     await saveSite('1-10-20');
     expect(apiMock.saveModelProbeSiteConfig).toHaveBeenCalledWith(1, {
       accountId: 10, tokenId: 20, probeEndpointType: 'responses', probeStream: false,
-      modelProbeEnabled: true, probeHeaders: {}, probeUserAgent: '',
+      modelProbeEnabled: true, probeHeaders: {}, probeUserAgent: '', probeClientSimulation: 'none',
     });
     await selectValue('model-probe-site-selector', '2');
     await selectValue('model-probe-site-selector', '1');
     await saveSite('1-10-0');
     expect(apiMock.saveModelProbeSiteConfig).toHaveBeenLastCalledWith(1, expect.objectContaining({ tokenId: 0, probeStream: true }));
+  });
+
+  it('selects a simulated client per key and disables manual User-Agent and headers', async () => {
+    const profile = { accountId: 10, tokenId: 0, tokenName: '', isPrimary: true, skipReason: null,
+      probeEndpointType: 'chat' as const, probeUserAgent: '', modelProbeEnabled: true, probeStream: false,
+      probeHeaders: { 'x-client': 'saved-a' }, probeClientSimulation: 'none' as const };
+    sites[0]!.keys = [profile];
+    apiMock.saveModelProbeSiteConfig.mockImplementation(async (_id, payload) => ({ site: {
+      ...sites[0], keys: sites[0]!.keys!.map((key) => key.tokenId === payload.tokenId ? { ...key, ...payload } : key),
+    } }));
+    await renderSettings();
+    await selectValue('model-probe-site-client-simulation-1-10-0', 'codex');
+    expect(collectText(testId('model-probe-site-client-simulation-note-1-10-0'))).toContain('UA 和额外请求头将由模拟配置接管');
+    expect(root.root.findAllByType(ModernSelect).find((node) => node.props['data-testid'] === 'model-probe-site-user-agent-1-10-0')?.props.disabled).toBe(true);
+    expect(testId('model-probe-site-headers-1-10-0').findAllByType('input').every((input) => input.props.disabled)).toBe(true);
+    await saveSite('1-10-0');
+    expect(apiMock.saveModelProbeSiteConfig).toHaveBeenCalledWith(1, {
+      accountId: 10, tokenId: 0, probeEndpointType: 'chat', probeStream: false,
+      probeUserAgent: '', modelProbeEnabled: true, probeHeaders: { 'x-client': 'saved-a' },
+      probeClientSimulation: 'codex',
+    });
+    await selectValue('model-probe-site-client-simulation-1-10-0', 'none');
+    await saveSite('1-10-0');
+    expect(apiMock.saveModelProbeSiteConfig).toHaveBeenLastCalledWith(1, expect.objectContaining({
+      accountId: 10, tokenId: 0, probeClientSimulation: 'none',
+    }));
   });
 
   it('provides the same editor and one site selector on mobile', async () => {

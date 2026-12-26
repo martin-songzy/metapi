@@ -529,7 +529,7 @@ describe('backupService', () => {
     await db.insert(schema.accounts).values({ id: 2, siteId: 1, username: 'user', accessToken: 'session' }).run();
     await db.insert(schema.accountTokens).values({ id: 3, accountId: 2, name: 'extra', token: 'extra' }).run();
     const value = { siteId: 1, accountId: 2, tokenId: 3, probeStream: true, probeEndpointType: 'responses' as const,
-      probeHeaders: { 'x-probe-key': 'extra' }, probeUserAgent: 'extra/1', modelProbeEnabled: false };
+      probeHeaders: { 'x-probe-key': 'extra' }, probeUserAgent: 'extra/1', probeClientSimulation: 'none' as const, modelProbeEnabled: false };
     await profiles.saveModelProbeKeyConfig(value);
     const backup = JSON.parse(JSON.stringify(await backupService.exportBackup('all')));
     expect(backup.accounts.modelProbeKeyConfigs).toEqual([value]);

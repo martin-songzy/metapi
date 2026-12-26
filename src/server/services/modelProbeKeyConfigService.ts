@@ -65,6 +65,7 @@ export async function loadModelProbeKeyConfigs(sites: SiteDefaults[]) {
         probeEndpointType: normalizeModelProbeEndpointType(site.probeEndpointType),
         probeStream: streams.has(site.id),
         probeUserAgent: site.probeUserAgent ?? '',
+        probeClientSimulation: 'none',
         probeHeaders: headers.get(site.id) ?? {},
       };
     },
