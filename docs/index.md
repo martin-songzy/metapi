@@ -32,6 +32,12 @@ features:
   - title: 问题排查
     details: 汇总高频报错、根因定位和标准修复路径，降低重复沟通成本。
     link: /faq
+  - title: 模型可用性测试
+    details: 逐 Key 读取模型目录、执行真实请求；可选模拟客户端并覆盖手动 UA/请求头。
+    link: /configuration
+  - title: 配置与运维
+    details: 查阅数据库配置、日志、备份恢复和日常维护方法。
+    link: /operations
 ---
 
 ## 项目架构

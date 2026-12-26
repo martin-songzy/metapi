@@ -126,7 +126,7 @@ const modelProbeKeyPayloadSchema = modelProbeKeyConfigSchema.extend({
   accountId: z.number().int().positive(),
   tokenId: z.number().int().nonnegative(),
 });
-const modelProbeSiteConfigPayloadSchema = modelProbeKeyConfigSchema.partial();
+const modelProbeSiteConfigPayloadSchema = modelProbeKeyConfigSchema.omit({ probeClientSimulation: true }).partial();
 
 const siteIdSchema = z.number().int().positive();
 

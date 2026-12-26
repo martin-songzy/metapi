@@ -265,7 +265,7 @@ A proxy address is entered in exactly **one** place: Settings → Proxy Pool. Si
 
 Fetches each site's model list with that site's own API key, filters it by your regex interest patterns, then verifies each match by **sending a real request**. Relay sites commonly answer HTTP 200 with an error body, so a status-code-only liveness check reports dead models as available.
 
-**Runs only when you trigger it** — every probe spends account quota, so nothing runs on a schedule.
+**This cross-site batch sweep runs only when you trigger it**; the separate post-refresh probe is controlled by its own setting. Actual per-model verification requests spend account quota.
 
 Three verdicts, separating "the model is missing" from "the account has a problem":
 
@@ -277,8 +277,8 @@ Three verdicts, separating "the model is missing" from "the account has a proble
 
 `site_disabled_models` is keyed by **site**, not by account, and never auto-clears — so one wrong verdict costs every account on that site the use of that model. The default keyword list therefore carries model-absence wording only; account-level failures (insufficient balance, rate limits, invalid key) all land on Inconclusive. To make a particular error phrasing count as unsupported, add it to the keyword list.
 
-- **Configuration**: interest patterns, a randomized probe-word table (avoids the fixed `hi`/`hello` that sites flag as liveness probing), User-Agent (Claude Code and Codex built in, custom supported), endpoint type (chat / messages / responses), proxy, timeout. Endpoint type and User-Agent are configurable per site.
-- **Two concurrency axes**: sites at once (default 5, cap 10) and models within one site (default 1, cap 8). They are separate because parallel traffic to *different* relays is normally fine, while a **burst against a single relay** is what gets a token throttled. Worst-case in-flight requests is the product of the two, and every one of them is billed.
+- **Configuration**: interest patterns, randomized probe prompts, and per-key endpoint/stream/User-Agent/extra-header options. Optional client simulation (Cloud Code, Codex, Pi, Anti-Gravity) defaults to off; when selected, its HTTP fingerprint replaces manual User-Agent and extra headers on per-model verification requests. It does not change catalogue discovery, endpoint or request body. A key without its own settings inherits the site's defaults.
+- **Two concurrency axes**: sites at once (default 5, cap 50) and models within one site (default 1, cap 8). They are separate because parallel traffic to *different* relays is normally fine, while a **burst against a single relay** is what gets a token throttled. Worst-case in-flight requests is the product of the two, and every one of them is billed.
 - **Running**: past a threshold it asks for confirmation and states how many real requests it will send; a hard cap of 300 refuses outright and tells you to narrow the regex. A sweep can be cancelled mid-run — finished results are kept and marked cancelled rather than presented as a complete sweep.
 - **Results**: filter by model or site, sort by response time or site balance, persisted and included in backup/restore. Unmeasured rows (timeouts, unknown balance) sort last in **both** directions. Results have no TTL; a "clear all" action wipes them in one step (**every site, every model** — it deliberately ignores the active filter).
 

@@ -116,7 +116,7 @@ make small, consistent changes without re-learning the codebase each time.
 
 ### 运行时前置
 - **包管理器：统一 npm**。仓库里虽同时存在 `pnpm-lock.yaml` 和 `package-lock.json`，但 CI（`npm ci` + `npm run *`）与权威流程都是 npm，不要用 pnpm。
-- **Node 版本：以 `.nvmrc` / `package.json engines` 的 25 为准**。README badge（22.15+）、CONTRIBUTING（20+）里的旧版本号不可信。
+- **Node 版本：以 `.nvmrc` / `package.json engines` 的 25 为准**。Dockerfile 使用 Node 22 slim，是为了保留 linux/arm/v7 镜像兼容；这是容器构建策略，不改变本地开发要求。
 
 ### 命令全集（均来自 package.json scripts，真实）
 
@@ -183,8 +183,7 @@ Windows：重启用 `restart.bat`，拷贝文件用 PowerShell `Copy-Item`（见
 ```
 
 **三个核心抽象及其协作**：
-- **tokenRouter（`services/tokenRouter.ts`，路由大脑）**：把"模型名 + 策略"映射到可服务它的**通道**（channel = 站点 + 账号 + token）。主要接口（从消费者反推）：`selectChannel(model, policy)`、`selectNextChannel(model, excludeIds, policy)`（故障转移）、`selectPreferredChannel(...)`（强制 / 首选）、`recordSuccess/recordFailure`（写健康 & 触发冷却）、`explainSelection*`（解释选路，供 UI / 监控预览）、`getAvailableModels`、`clearChannelFailureState`。内部据 `token_routes` / `route_channels` 做加权（成本 / 余额 / 使用率 / 概率），并跳过冷却中的通道。
-  - ⚠️ 该文件在当前环境有 Claude Code 权限 **deny 规则**（无法直读），以上职责由其消费者（`sharedSurface`、`channelSelection`、`geminiSurface`、`routeCooldownService` 等）与大量 `tokenRouter.*.test.ts` 反推得出，可信度高；细节以实际代码为准。
+- **tokenRouter（`services/tokenRouter.ts`，路由大脑）**：把"模型名 + 策略"映射到可服务它的**通道**（channel = 站点 + 账号 + token）。主要接口：`selectChannel(model, policy)`、`selectNextChannel(model, excludeIds, policy)`（故障转移）、`selectPreferredChannel(...)`（强制 / 首选）、`recordSuccess/recordFailure`（写健康 & 触发冷却）、`explainSelection*`（解释选路，供 UI / 监控预览）、`getAvailableModels`、`clearChannelFailureState`。内部据 `token_routes` / `route_channels` 做加权（成本 / 余额 / 使用率 / 概率），并跳过冷却中的通道。
 - **DefaultProxyConductor（`proxy-core/conductor/`）**：每请求的状态机。`selectChannel → attempt →` 成功记 success；失败由 `retryPolicy.failureActionOf` 分类为 terminal / retry-same-channel / refresh-auth / failover。故障转移时把失败通道加入 `excludeChannelIds` 再 `selectNextChannel`，实现"一个通道挂了自动冷却切下一个"。
 - **executeEndpointFlow（`proxy-core/orchestration/endpointFlow.ts`）**：比 conductor 更底层——对**同一通道的多个端点候选**顺序尝试，带首字节超时、`tryRecover` / `shouldDowngrade` / `shouldAbortRemainingEndpoints` 钩子，实现跨协议端点回退。
 
@@ -205,7 +204,7 @@ Windows：重启用 `restart.bat`，拷贝文件用 PowerShell `Copy-Item`（见
 其余：`checkin_logs`（签到）、`proxy_logs` / `proxy_debug_traces`（日志 / 调试）、`*_usage`（用量投影）、`oauth_route_units`（OAuth 路由单元）、`settings`（运行时配置，支持热切换数据库后端 `switchRuntimeDatabase`）。
 
 ### E. 入口与关键文件
-- 服务端入口 `src/server/index.ts`：Fastify 装配（DB 引导 → 运行时设置水合 → 注册 `/api/*` 管理路由 + `/v1/*` 代理路由 + 静态 SPA → 启动一批后台调度器）
+- 服务端入口 `src/server/index.ts`：Fastify 装配（DB 引导 → 运行时设置水合 → 注册 `/api/*` 管理路由 + `/v1/*` 代理路由 + 静态 SPA → 启动后台调度器）；Web 入口 `src/web/main.tsx`；Desktop 入口 `src/desktop/main.ts`。具体调用链以本文件架构说明和当前源码为准。
 - 代理路由表 `src/server/routes/proxy/router.ts`
 - 代理编排 `proxy-core/conductor/DefaultProxyConductor.ts`、`orchestration/endpointFlow.ts`、`surfaces/sharedSurface.ts`
 - 配置 `src/server/config.ts`
@@ -222,17 +221,18 @@ Windows：重启用 `restart.bat`，拷贝文件用 PowerShell `Copy-Item`（见
   - `PROXY_TOKEN`（可选，保护 `/v1/*` 代理端点）
   - `PORT`（默认 4000；桌面版忽略，用动态端口）
   - `DATA_DIR`（默认 `./data`，存 SQLite / 日志；Docker 挂载为 volume）
-  - `DB_TYPE`（sqlite / mysql / postgres，默认 sqlite）、`DATABASE_URL`（mysql / postgres 用）
+  - `DB_TYPE`（sqlite / mysql / postgres，默认 sqlite）、`DB_URL`（mysql / postgres 连接串）、`DB_SSL`（按数据库服务商要求启用）
 - **部署相关**：`docker/`、`Dockerfile` / `.dockerignore`、`render.yaml`、`zeabur-template.yaml`、`update-and-restart.sh`、`restart.bat`（Windows）。
 
 ## 五、仓库文档地图
 - `AGENTS.md`（本文件）— 工程规则（上文）+ 交接说明（本节）
-- `README.md` / `README_EN.md` — 中英项目介绍、部署（Docker / Zeabur / Render）
-- `CONTRIBUTING.md` — 开发命令表、约定式提交（feat / fix / docs / refactor / test / chore）、平台适配器放 `src/server/services/platforms/`、Windows 注意
-- `TEST_ENVIRONMENT_SETUP.md` — 本地测试服务器与测试库
-- `PR_PREPARATION.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`優化清單.md`（繁中优化清单）
-- `CLAUDE.md` — 给 Claude Code 的精简向导（内容与本节有重叠，以本文件为权威）
-- 本地计划文件在 `docs/plans/`（git 忽略）
+- `README.md` / `README_EN.md` — 中英项目介绍与主要入口
+- `docs/README.md` — VitePress 文档站内容地图与维护入口
+- `docs/management-api.md` — 管理 API 使用说明
+- `CONTRIBUTING.md` — npm/Node 前置要求、开发、测试和 PR 流程
+- `TEST_ENVIRONMENT_SETUP.md` — 本地隔离测试服务器与 SQLite 测试库
+- `SECURITY.md`、`CODE_OF_CONDUCT.md` — 项目安全报告与社区行为准则
+- 本地计划文件放在 `docs/plans/`（git 忽略，不作为公开文档）。
 
 ## 六、易踩坑速查
 1. 用 **npm**，别用 pnpm（尽管有 pnpm-lock.yaml）；Node **25**。
@@ -241,4 +241,6 @@ Windows：重启用 `restart.bat`，拷贝文件用 PowerShell `Copy-Item`（见
 4. 改数据库 schema 必须"三件套同步"（Drizzle schema + SQLite 迁移 + 重新生成 artifacts），跨方言 SQL 由 schema contract 生成、禁止手写（见上文 Database Rules）。
 5. 改架构边界必跑 `repo:drift-check`；架构以 `*.architecture.test.ts` 守卫。
 6. 分层铁律：routes 只做适配、transformers 保持协议纯净、Web 页面间不互相 import（见上文规则）。
-7. `tokenRouter.ts` 在本环境有权限 deny，读不了就看它的消费者与测试。
+
+## 七、克制防御，避免过度设计与代码冗余。
+本项目是个人维护，防的是操作手误、并发冲突、中断半写与配置漂移，不以“抵御本机已有 root 权限的毫秒级恶意攻击者”为设计前提；禁止再编写逐级祖先目录重复校验、重复多元组 `fstat`、跨层攻击沙箱或多代证明体系等重型防御层。

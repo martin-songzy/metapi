@@ -234,14 +234,22 @@ describe('parseModelProbeSiteConfigPayload', () => {
     if (!invalid.success) expect(invalid.error).toContain('modelProbeEnabled');
   });
 
-  it('accepts supported client simulations and defaults legacy key configs to none', () => {
+  it('accepts supported client simulations only on per-key configs and defaults legacy key configs to none', () => {
+    const keyConfig = {
+      accountId: 1, tokenId: 0, probeEndpointType: 'auto', probeStream: false,
+      probeUserAgent: '', probeHeaders: {}, modelProbeEnabled: true,
+    };
     for (const probeClientSimulation of ['none', 'cloudcode', 'codex', 'pi', 'antigravity']) {
-      const result = parseModelProbeSiteConfigPayload({ probeClientSimulation });
+      const result = parseModelProbeSiteConfigPayload({ ...keyConfig, probeClientSimulation });
       expect(result.success).toBe(true);
       if (result.success) expect(result.data.probeClientSimulation).toBe(probeClientSimulation);
     }
 
-    const invalid = parseModelProbeSiteConfigPayload({ probeClientSimulation: 'unknown-client' });
+    const siteScope = parseModelProbeSiteConfigPayload({ probeClientSimulation: 'pi' });
+    expect(siteScope.success).toBe(false);
+    if (!siteScope.success) expect(siteScope.error).toContain('probeClientSimulation');
+
+    const invalid = parseModelProbeSiteConfigPayload({ ...keyConfig, probeClientSimulation: 'unknown-client' });
     expect(invalid.success).toBe(false);
     if (!invalid.success) expect(invalid.error).toContain('probeClientSimulation');
 

@@ -51,9 +51,10 @@ export default withMermaid(
       ['link', { rel: 'icon', type: 'image/png', sizes: '64x64', href: '/favicon-64.png' }],
       ['link', { rel: 'shortcut icon', href: '/favicon.ico' }],
     ],
+    srcExclude: ['plans/**', 'superpowers/**'],
     cleanUrls: true,
     lastUpdated: true,
-    ignoreDeadLinks: true,
+    ignoreDeadLinks: false,
     vite: {
       resolve: {
         alias: [
@@ -71,6 +72,15 @@ export default withMermaid(
         { text: '上游接入', link: '/upstream-integration' },
         { text: 'OAuth 管理', link: '/oauth' },
         { text: 'FAQ', link: '/faq' },
+        {
+          text: '常用指南',
+          items: [
+            { text: '配置说明', link: '/configuration' },
+            { text: '运维手册', link: '/operations' },
+            { text: '管理 API', link: '/management-api' },
+            { text: '远程探测 API', link: '/remote-probe-api' },
+          ],
+        },
         { text: '文档维护', link: '/README' },
         { text: '项目主页', link: 'https://github.com/cita-777/metapi' },
       ],
@@ -104,6 +114,7 @@ export default withMermaid(
             { text: '文档维护与贡献', link: '/README' },
             { text: '目录规范', link: '/project-structure' },
             { text: 'FAQ/教程贡献规范', link: '/community/faq-tutorial-guidelines' },
+            { text: 'Harness Engineering', link: '/engineering/harness-engineering' },
           ],
         },
       ],

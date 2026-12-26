@@ -9,7 +9,7 @@
 | 场景 | 推荐方式 | 对外访问方式 | 数据位置 |
 |------|----------|--------------|----------|
 | 云服务器 / NAS / 家用主机长期运行 | Docker / Docker Compose / Zeabur | 固定服务地址，例如 `http://your-host:4000` 或反向代理域名 | 你挂载的 `DATA_DIR` / 持久化卷 |
-| 免费云部署（24h 在线） | Render + TiDB + UptimeRobot | Render 分配的 `.onrender.com` 域名或自定义域名 | TiDB Serverless（外部 MySQL 数据库） |
+| 免费云部署（可能休眠） | Render Free Blueprint + 外部 PostgreSQL | Render 分配的 `.onrender.com` 域名或自定义域名 | 外部 PostgreSQL（`DB_URL`） |
 | 个人电脑本地使用 | 桌面版安装包 | 桌面窗口；默认本机客户端直连使用 `http://127.0.0.1:4000`，局域网客户端可使用当前机器 IP + `4000`；如有覆盖则按 `METAPI_DESKTOP_SERVER_PORT` 的实际端口访问 | Electron `app.getPath('userData')/data` |
 | 二次开发 / 调试 | 本地开发 | 前端 `http://localhost:5173`，后端默认 `http://localhost:4000` | 仓库内 `./data` 或自定义 `DATA_DIR` |
 
@@ -73,86 +73,37 @@
 
 ---
 
-## Render 一键部署（免费 24h 运行）
+## Render Free Blueprint 部署 {#render-free-blueprint}
 
 <a href="https://render.com/deploy?repo=https://github.com/martin-songzy/metapi">
   <img alt="Deploy to Render" src="https://render.com/images/deploy-to-render-button.svg" height="28">
 </a>
 
-通过 **Render + TiDB + UptimeRobot** 组合，可以实现 **完全免费的 24 小时持续运行**：
+根目录的 [当前 Render Blueprint (`render.yaml`)](https://github.com/martin-songzy/metapi/blob/main/render.yaml) 是当前部署声明：Render Free Web Service、Docker runtime，使用 `./docker/Dockerfile`。它**不会创建数据库**；Free 实例也没有可依赖的持久化磁盘。
 
-| 组件 | 作用 | 免费额度 |
-|------|------|----------|
-| [Render](https://render.com) | 运行 Metapi 容器 | Free Web Service（750 小时/月，闲置 15 分钟自动休眠） |
-| [TiDB Serverless](https://tidbcloud.com) | MySQL 兼容数据库，替代 SQLite 实现数据持久化 | 5 GiB 存储 + 5000 万 Request Units/月 |
-| [UptimeRobot](https://uptimerobot.com) | 每 5 分钟 ping 一次，防止 Render 免费实例休眠 | 50 个免费监控 |
+当前 Blueprint 要求：
+
+- 外部 PostgreSQL：`DB_TYPE=postgres`、`DB_URL`、`DB_SSL=true`。数据库连接串由数据库服务商提供，并作为 Render 环境变量保存；不要写入仓库。
+- 管理令牌：`AUTH_TOKEN`。Blueprint 还声明了 `PROXY_TOKEN`，请在 Render 环境变量中设置。
+- `PROXY_ROUTING_ENABLED=false`：按当前模板只启用管理/签到等功能。若要对外提供 `/v1/*` 代理，需明确改为 `true`，并核对后台路由维护开关与免费额度。
 
 > [!IMPORTANT]
-> Render 免费版 **不支持持久化磁盘**，容器重启后本地文件会丢失。因此 **必须使用外部数据库**（推荐 TiDB Serverless），不能使用默认的 SQLite。
+> 不要把 SQLite 文件放在 Render Free 的 `DATA_DIR` 并假设它会持久保存。应用数据应放在外部数据库。Free 实例可能休眠，首次访问可能需要等待唤醒；免费额度和休眠策略以 Render 当前政策为准，不能承诺 24 小时常驻，也不要依赖定时 ping 绕过平台限制。
 
-### 步骤 1：注册 TiDB Serverless 并获取连接串
+### 部署步骤
 
-1. 前往 [TiDB Cloud](https://tidbcloud.com) 注册账号
-2. 创建一个 **Serverless** 集群（免费）
-3. 在集群概览页点击 **Connect**，在弹出的面板中：
-   - **Connection Type**: Public
-   - **Database**: ⚠️ **必须改为 `test`**（默认是 `sys`，这是系统库，不允许建表！）
-   - 点击 **Generate Password** 生成密码并妥善保存
-4. 使用面板中显示的参数拼接 `DB_URL`：
+1. 准备一个外部 PostgreSQL 数据库，复制服务商提供的连接串。
+2. 点击上方按钮，或在 Render Dashboard 用本仓库创建 Blueprint；核对服务读取的是仓库根目录 `render.yaml`。
+3. 在 Render 环境变量中填写 `AUTH_TOKEN`、`PROXY_TOKEN`、`DB_URL`。模板默认使用 PostgreSQL 和 SSL；连接串及数据库参数以数据库服务商要求为准。
+4. 部署后在 Render Dashboard 检查构建日志、运行日志和分配的服务地址。不要从 README 的体验站地址推断当前服务 URL。
+5. 推送代码后是否自动部署取决于 Dashboard 的服务设置。若自动部署关闭，可用 Render CLI 按服务 ID 和提交 SHA 触发：
 
-   ```
-   mysql://<USERNAME>:<PASSWORD>@<HOST>:4000/test?ssl={"rejectUnauthorized":true}
+   ```bash
+   render deploys create <SERVICE_ID> --commit <COMMIT_SHA> --wait
    ```
 
-   > ⚠️ 注意：`<HOST>`、`<USERNAME>`、`<PASSWORD>` 从 Connect 面板中获取，**数据库名必须用 `test` 而非默认的 `sys`**。
-
-> [!TIP]
-> 这里只是以TiDB作为示例，你也可以使用其他提供免费额度的云数据库方案（如 Neon、Supabase 等），只需将 `DB_TYPE` 设为对应的 `mysql` 或 `postgres`，并填入正确的连接串即可。什么？你不会其他的？把步骤复制给Gemini问他怎么改。
-
-### 步骤 2：部署到 Render
-
-**方式一：一键部署（推荐）**
-
-1. 点击上方 **Deploy to Render** 按钮
-2. 如果你 Fork 了仓库，也可以使用你自己的仓库地址
-3. 在 Render 界面中填写环境变量（见下表）
-
-**方式二：手动创建**
-
-1. 在 [Render Dashboard](https://dashboard.render.com) 点击 **New → Web Service**
-2. 连接你的 GitHub 仓库（或使用公开仓库地址 `https://github.com/martin-songzy/metapi`）
-3. 配置：
-   - **Environment**: Docker
-   - **Dockerfile Path**: `./docker/Dockerfile`
-   - **Docker Build Context**: `.`（仓库根目录）
-   - **Instance Type**: Free
-4. 添加环境变量（见下表）
-
-### 环境变量配置
-
-| 变量 | 说明 | 示例值 |
-|------|------|--------|
-| `AUTH_TOKEN` | 管理后台登录令牌（**必填**） | 你的强密码 |
-| `PROXY_TOKEN` | 代理接口 Bearer Token（**必填**） | 你的代理密钥 |
-| `DB_TYPE` | 数据库类型（**必填**） | `mysql` |
-| `DB_URL` | TiDB 连接串（**必填**） | `mysql://user:pass@host:4000/db?ssl=...` |
-| `DB_SSL` | 启用 SSL 连接 | `true` |
-| `TZ` | 时区 | `Asia/Shanghai` |
-| `PORT` | 服务端口（默认即可） | `4000` |
-
-### 步骤 3：配置 UptimeRobot 防休眠
-
-Render 免费实例在 15 分钟无流量后会自动休眠。使用 UptimeRobot 定时 ping 可以保持实例 24h 在线：
-
-1. 前往 [UptimeRobot](https://uptimerobot.com) 注册免费账号
-2. 添加新监控：
-   - **Monitor Type**: HTTP(s)
-   - **URL**: `https://your-app.onrender.com`（替换为 Render 分配的域名）
-   - **Monitoring Interval**: 5 minutes
-3. 保存即可，UptimeRobot 会每 5 分钟访问一次你的服务，防止休眠
-
-> [!TIP]
-> 部署完成后，通过 Render 分配的 `.onrender.com` 域名访问后台，使用 `AUTH_TOKEN` 登录即可。也可以在 Render 设置中绑定自定义域名。
+> [!NOTE]
+> `render.yaml` 当前指向 PostgreSQL。MySQL / TiDB 也是应用支持的外部数据库选项，但需要把 `DB_TYPE` 和 `DB_URL` 明确改成 MySQL 配置；不要直接照抄本 Blueprint 的 PostgreSQL 配置或假设模板会创建 TiDB。
 
 ---
 
@@ -240,7 +191,7 @@ Linux 安装包选择建议：
 
 ## 本地开发运行（源码调试）
 
-开发、调试或提交 PR 的完整流程见 [快速上手 → 本地开发启动](./getting-started.md#方式三-本地开发启动) 和 [CONTRIBUTING.md](../CONTRIBUTING.md)。
+开发、调试或提交 PR 的完整流程见 [快速上手 → 本地开发启动](./getting-started.md#方式三-本地开发启动) 和 [CONTRIBUTING.md](https://github.com/cita-777/metapi/blob/main/CONTRIBUTING.md)。
 
 > [!NOTE]
 > 这条路径是开发流程，不是下载 `Release` 包后再手动跑 Node.js 的替代说法。
@@ -322,7 +273,7 @@ docker image prune -f
 | 运行方式 | 数据目录 | 说明 |
 |----------|----------|------|
 | Docker / Docker Compose / Zeabur | 容器内 `DATA_DIR`（常见为 `/app/data`） | 需要映射到宿主机目录或平台持久化卷 |
-| Render + TiDB | TiDB Serverless（外部 MySQL） | 无本地持久化，数据全部存储在 TiDB 云端数据库 |
+| Render Free + 外部 PostgreSQL | 外部 PostgreSQL（`DB_URL`） | Blueprint 默认配置，不提供持久化本地盘 |
 | 本地开发 | `DATA_DIR`，默认 `./data` | 位于当前仓库工作目录 |
 | 桌面版 | `app.getPath('userData')/data` | 不在仓库目录里，升级桌面应用时会保留 |
 
