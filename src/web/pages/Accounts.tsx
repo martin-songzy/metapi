@@ -15,6 +15,7 @@ import { useIsMobile } from "../components/useIsMobile.js";
 import DeleteConfirmModal from "../components/DeleteConfirmModal.js";
 import SiteBadgeLink from "../components/SiteBadgeLink.js";
 import AccountModelsModal from "./accounts/AccountModelsModal.js";
+import CcSwitchExportModal, { type CcSwitchExportSource } from "../components/CcSwitchExportModal.js";
 import {
   buildAddAccountPrereqHint,
   buildVerifyFailureHint,
@@ -163,6 +164,8 @@ export default function Accounts() {
   );
   const [embeddedTokenActions, setEmbeddedTokenActions] =
     useState<React.ReactNode>(null);
+  const [ccSwitchExportSource, setCcSwitchExportSource] =
+    useState<CcSwitchExportSource | null>(null);
   const [selectedAccountIds, setSelectedAccountIds] = useState<number[]>([]);
   const [batchActionLoading, setBatchActionLoading] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<null | {
@@ -800,6 +803,21 @@ export default function Accounts() {
     } finally {
       setModelModal((s) => ({ ...s, addingManualModels: false }));
     }
+  };
+
+  const openCcSwitchExport = (account: any, overrides: Partial<CcSwitchExportSource> = {}) => {
+    if (!account?.id || !account?.site?.id) {
+      toast.error("缺少站点或账号信息，无法导出");
+      return;
+    }
+    setCcSwitchExportSource({
+      siteId: Number(account.site.id),
+      siteName: account.site.name || "",
+      siteUrl: account.site.url || "",
+      accountId: Number(account.id),
+      account,
+      ...overrides,
+    });
   };
 
   const inputStyle: React.CSSProperties = {
@@ -1624,6 +1642,13 @@ export default function Accounts() {
         <TokensPanel
           embedded
           onEmbeddedActionsChange={setEmbeddedTokenActions}
+          onExportToken={(token) => {
+            const account = token?.account || accounts.find((item: any) => item.id === token?.accountId);
+            openCcSwitchExport(account, {
+              tokenId: Number(token?.id),
+              tokenName: token?.name || "",
+            });
+          }}
         />
       ) : (
         <>
@@ -2985,6 +3010,12 @@ export default function Accounts() {
                             >
                               模型
                             </button>
+                            <button
+                              onClick={() => openCcSwitchExport(a)}
+                              className="btn btn-link btn-link-primary"
+                            >
+                              导出
+                            </button>
                           </>
                         }
                       >
@@ -3532,6 +3563,12 @@ export default function Accounts() {
                               >
                                 模型
                               </button>
+                              <button
+                                onClick={() => openCcSwitchExport(a)}
+                                className="btn btn-link btn-link-primary"
+                              >
+                                导出
+                              </button>
                               {capabilities.canCheckin && (
                                 <button
                                   onClick={() =>
@@ -3625,6 +3662,11 @@ export default function Accounts() {
           </div>
         </>
       )}
+
+      <CcSwitchExportModal
+        source={ccSwitchExportSource}
+        onClose={() => setCcSwitchExportSource(null)}
+      />
 
       <AccountModelsModal
         modelModal={modelModal}

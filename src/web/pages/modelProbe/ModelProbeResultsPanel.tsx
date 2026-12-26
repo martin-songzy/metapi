@@ -13,6 +13,7 @@ import ModernSelect from '../../components/ModernSelect.js';
 import ResponsiveFilterPanel from '../../components/ResponsiveFilterPanel.js';
 import { MobileCard, MobileField } from '../../components/MobileCard.js';
 import { useToast } from '../../components/Toast.js';
+import CcSwitchExportModal, { type CcSwitchExportSource } from '../../components/CcSwitchExportModal.js';
 
 /**
  * Stored verdicts from past sweeps.
@@ -324,6 +325,7 @@ export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, 
    * result set, so a page of 50 showing 3 matches does not mean the sweep found 3.
    */
   const [backupOnly, setBackupOnly] = useState(false);
+  const [ccSwitchExportSource, setCcSwitchExportSource] = useState<CcSwitchExportSource | null>(null);
 
   /**
    * 清空结果 is all-or-nothing across every site and model — the server offers no
@@ -480,6 +482,24 @@ export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, 
     for (const site of sites) map.set(site.id, site.name);
     return map;
   }, [sites]);
+
+  const openCcSwitchExport = (row: ModelProbeResult) => {
+    if (!row.accountId) {
+      toast.error('这条结果没有关联账号，暂时无法导出');
+      return;
+    }
+    const probeSite = sites.find((site) => site.id === row.siteId);
+    setCcSwitchExportSource({
+      siteId: row.siteId,
+      siteName: row.siteName,
+      accountId: row.accountId,
+      model: row.modelName,
+      endpointUsed: row.endpointUsed || probeSite?.probeEndpointType,
+      status: row.status,
+      userAgent: row.userAgentUsed || probeSite?.probeUserAgent,
+      headers: probeSite?.probeHeaders,
+    });
+  };
 
   /**
    * Per-key verdicts grouped by the site×model row they belong to.
@@ -678,6 +698,16 @@ export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, 
           title={row.modelName}
           subtitle={row.siteName}
           headerActions={renderStatus(row.status)}
+          footerActions={(
+            <button
+              type="button"
+              className="btn btn-link btn-link-primary"
+              onClick={() => openCcSwitchExport(row)}
+              disabled={!row.accountId}
+            >
+              导出到 CC Switch
+            </button>
+          )}
         >
           <div data-testid={`model-probe-result-row-${row.id}`}>
             <MobileField label="账号" value={formatText(row.accountUsername)} />
@@ -700,6 +730,15 @@ export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, 
           <>
             <div style={{ fontWeight: 600 }}>{row.siteName}</div>
             <div style={hintStyle}>{formatText(row.accountUsername)}</div>
+            <button
+              type="button"
+              className="btn btn-link btn-link-primary"
+              style={{ padding: 0, marginTop: 5, fontSize: 12 }}
+              onClick={() => openCcSwitchExport(row)}
+              disabled={!row.accountId}
+            >
+              导出到 CC Switch
+            </button>
           </>
         );
       case 'model':
@@ -1034,6 +1073,10 @@ export default function ModelProbeResultsPanel({ sites, isMobile, refreshToken, 
           </div>
         )}
       </div>
+      <CcSwitchExportModal
+        source={ccSwitchExportSource}
+        onClose={() => setCcSwitchExportSource(null)}
+      />
     </div>
   );
 }

@@ -24,6 +24,7 @@ type SyncStatus = 'success' | 'skipped' | 'failed';
 type TokensPanelProps = {
   embedded?: boolean;
   onEmbeddedActionsChange?: (actions: React.ReactNode | null) => void;
+  onExportToken?: (token: any) => void;
 };
 
 type AccountTokenSyncResult = {
@@ -115,7 +116,7 @@ async function copyText(text: string) {
   document.body.removeChild(textarea);
 }
 
-export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: TokensPanelProps) {
+export function TokensPanel({ embedded = false, onEmbeddedActionsChange, onExportToken }: TokensPanelProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const isMobile = useIsMobile();
@@ -1214,6 +1215,17 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                             {rowLoading[`${loadingPrefix}-copy`] ? <span className="spinner spinner-sm" /> : '复制'}
                           </button>
                         ) : null}
+                        {onExportToken ? (
+                          <button
+                            type="button"
+                            onClick={() => onExportToken(token)}
+                            disabled={isPending}
+                            className="btn btn-link btn-link-primary"
+                            title={isPending ? '当前令牌只有脱敏值，无法导出' : undefined}
+                          >
+                            导出
+                          </button>
+                        ) : null}
                         <button
                           onClick={() => openEditPanel(token)}
                           className="btn btn-link btn-link-info"
@@ -1408,6 +1420,17 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                             data-testid={`token-copy-${token.id}`}
                           >
                             {rowLoading[`${loadingPrefix}-copy`] ? <span className="spinner spinner-sm" /> : '复制'}
+                          </button>
+                        ) : null}
+                        {onExportToken ? (
+                          <button
+                            type="button"
+                            onClick={() => onExportToken(token)}
+                            disabled={isPending}
+                            className="btn btn-link btn-link-primary token-table-action-btn"
+                            title={isPending ? '当前令牌只有脱敏值，无法导出' : undefined}
+                          >
+                            导出
                           </button>
                         ) : null}
                         <button
